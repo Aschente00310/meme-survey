@@ -43,7 +43,8 @@
   button.primary { display: block; width: 100%; margin-top: 28px; padding: 14px; font: inherit; font-weight: 700;
     color: #fff; background: var(--accent); border: 0; border-radius: 10px; cursor: pointer; }
   button.primary:disabled { background: #b9c9c3; cursor: not-allowed; }
-  .check { display: flex; gap: 10px; align-items: flex-start; margin-top: 16px; }
+  .check { display: flex; gap: 10px; align-items: flex-start; margin-top: 12px; }
+  .consent-checks { margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--line); }
   .check input { margin-top: 6px; accent-color: var(--accent); }
   .code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 1.3rem; letter-spacing: .08em;
     background: var(--accent-soft); padding: 10px 14px; border-radius: 8px; display: inline-block; }
@@ -83,6 +84,36 @@ var DEMOGRAPHICS = [
   { key: '動漫頻率', label: '你看動漫的頻率', type: 'radio', options: ['經常', '偶爾', '幾乎不看'] }
 ];
 var DONT_KNOW = '不知道';
+
+/* =========================================================
+ * 可以改的地方 3：參與說明（同意頁）
+ * 這裡是預設文字。試算表「設定」工作表若有同名的列（A 欄是名稱、B 欄是內容），
+ * 會優先使用試算表的內容，所以平常只要改試算表就好。
+ * {時間} 會換成「預估時間A／B」，{題數} 會換成實際題數。
+ * ========================================================= */
+var CONSENT_SECTIONS = [
+  { key: '課程名稱', title: '課程與研究者',
+    text: '本問卷是臺灣大學 LING5006「計算語言學與語言學導論」課程（授課教師：謝舒凱）的期末專案，由修課學生執行。' },
+  { key: '研究目的', title: '研究目的',
+    text: '網路上有許多迷因和文字遊戲，例如諧音、斷句、借用台語或外語的說法。本研究想了解臺灣的使用者怎麼理解這些說法，並把結果和大型語言模型（AI）的理解做比較，看看人和 AI 的語感差在哪裡。' },
+  { key: '實驗流程A', title: '實驗流程',
+    text: '1. 閱讀本說明並勾選同意。\n2. 填寫暱稱與基本資料（約 1 分鐘）。\n3. 看 {題數} 個網路上的說法，每題選出你對它的熟悉程度，點選後會自動跳下一題。\n4. 完成後會看到一組代碼。\n全程約 {時間} 分鐘。' },
+  { key: '實驗流程B', title: '實驗流程',
+    text: '1. 閱讀本說明並勾選同意。\n2. 填寫暱稱與基本資料（約 1 分鐘）。\n3. 看 {題數} 個網路上的說法，每題先選你對它的熟悉程度，再回答它的意思（選擇題或簡答）。不確定可以選「不知道」，不用硬猜。\n4. 完成後會看到一組代碼。\n全程約 {時間} 分鐘。請依自己的理解作答，不要查資料或問別人。' },
+  { key: '可能的風險', title: '可能的不適',
+    text: '少數題目含有網路上的玩笑用語，可能包含輕微不雅的字眼。除此之外沒有已知的風險。如果感到不舒服，可以隨時停止。' },
+  { key: '資料使用', title: '會收集哪些資料、怎麼使用',
+    text: '收集的資料：暱稱、基本資料（年齡層、成長地、社群使用習慣等）、每題的回答與作答時間，以及瀏覽器類型。\n不會收集：姓名、學號、電子郵件、IP 位址等可直接辨識你的資料。\n使用方式：資料只用於本課程的期末報告，並以整體統計呈現，不會公開個人的作答。原始資料存放在研究者的 Google 試算表，只有研究者能存取，課程結束後刪除。' },
+  { key: '自願參與', title: '你的權利',
+    text: '參加完全自願，不參加不會有任何影響。你可以隨時關閉頁面停止作答；已送出的題目會保留，如果想撤回全部資料，請把暱稱和結束頁的代碼告訴研究者。' },
+  { key: '聯絡方式', title: '聯絡研究者',
+    text: '（研究者尚未填寫聯絡方式：請在試算表「設定」工作表新增一列「聯絡方式」）' }
+];
+var CONSENT_CHECKS = [
+  '我已閱讀並了解以上說明，包括課程、研究目的、實驗流程與資料使用方式。',
+  '我已年滿 18 歲。',
+  '我自願參加這份問卷。'
+];
 
 /* ========================================================= */
 
@@ -129,7 +160,6 @@ function demoSurvey(v) {
   });
   return { ok: true, version: v, familiarity: ['沒看過', '看過但不懂', '看過也懂', '自己會用'], items: items, config: {
     '問卷標題': '網路用語理解問卷（預覽）',
-    '同意說明': '這是預覽模式，用範例題目示範作答流程，資料不會送出。\n\n作答約需 {時間} 分鐘。',
     '內容提醒': '少數題目含有網路上的玩笑用語，可能包含輕微不雅的字眼。',
     '預估時間A': '10', '預估時間B': '15',
     '結束訊息': '感謝你的作答！（預覽模式沒有儲存任何資料）'
@@ -200,14 +230,32 @@ function showConsent() {
   clear();
   var c = S.config;
   var minutes = c['預估時間' + S.version] || '';
-  app.appendChild(el('h1', { text: c['問卷標題'] || '網路用語理解問卷' }));
-  paragraphs(String(c['同意說明'] || '').replace(/\{時間\}/g, minutes)).forEach(function (p) { app.appendChild(p); });
-  if (c['內容提醒']) app.appendChild(el('div', { class: 'notice', text: c['內容提醒'] }));
+  function fill(t) { return String(t).replace(/\{時間\}/g, minutes).replace(/\{題數\}/g, String(S.items.length)); }
 
-  var box = el('input', { type: 'checkbox', id: 'agree' });
-  var btn = el('button', { class: 'primary', text: '開始', disabled: 'disabled', onclick: showDemographics });
-  box.addEventListener('change', function () { btn.disabled = !box.checked; });
-  app.appendChild(el('label', { class: 'check', for: 'agree' }, [box, el('span', { text: '我已年滿 18 歲，讀過以上說明，並同意參加。' })]));
+  app.appendChild(el('h1', { text: c['問卷標題'] || '網路用語理解問卷' }));
+  app.appendChild(el('p', { class: 'muted', text: '開始前，請先閱讀以下說明。' }));
+
+  CONSENT_SECTIONS.forEach(function (sec) {
+    if (/^實驗流程[AB]$/.test(sec.key) && sec.key !== '實驗流程' + S.version) return;   // 只顯示這個版本的流程
+    var text = (c[sec.key] && String(c[sec.key]).trim()) ? c[sec.key] : sec.text;
+    if (!String(text).trim()) return;
+    app.appendChild(el('h2', { text: sec.title }));
+    paragraphs(fill(text)).forEach(function (p) { app.appendChild(p); });
+  });
+
+  var btn = el('button', { class: 'primary', text: '同意並開始', disabled: 'disabled', onclick: showDemographics });
+  var boxes = [];
+  var checkWrap = el('div', { class: 'consent-checks' });
+  CONSENT_CHECKS.forEach(function (label, i) {
+    var box = el('input', { type: 'checkbox', id: 'agree' + i });
+    box.addEventListener('change', function () {
+      btn.disabled = !boxes.every(function (b) { return b.checked; });
+    });
+    boxes.push(box);
+    checkWrap.appendChild(el('label', { class: 'check', for: 'agree' + i }, [box, el('span', { text: label })]));
+  });
+  app.appendChild(checkWrap);
+  app.appendChild(el('p', { class: 'muted', text: '三項都勾選後才能開始。' }));
   app.appendChild(btn);
 }
 
