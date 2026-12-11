@@ -75,7 +75,7 @@ var API_URL = 'PASTE_YOUR_APPS_SCRIPT_URL_HERE';
 在「設定」工作表修改：問卷標題、同意說明（`{時間}` 會換成預估時間）、內容提醒、預估時間A/B、結束訊息。
 
 ### 改基本資料題
-在 `index.html` 最上方的 `DEMOGRAPHICS` 修改。`key` 就是「參與者」工作表的欄位名稱，新欄位會自動加上去。
+在 `index.html` 最上方的 `DEMOGRAPHICS` 修改。`type` 可以是 `text`（簡答，例如暱稱）、`radio`（單選）或 `checkbox`（可複選）。`key` 就是「參與者」工作表的欄位名稱，新欄位會自動加上去。
 
 ### 改了 Code.gs 之後
 要「部署 → 管理部署作業 → 編輯（鉛筆）→ 版本：新版本 → 部署」，網址不變。只改試算表內容則不需要。
