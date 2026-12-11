@@ -89,7 +89,46 @@ function getSurvey(version) {
       attention: isAttention
     };
   });
+  items = pickItems_(version, items, cfg);
   return { version: version, config: cfg, familiarity: FAMILIARITY, items: items };
+}
+
+/**
+ * 每人題數：「設定」工作表的「每人題數A」「每人題數B」。
+ * B 留白或沒有這一列時預設 20 題；A 留白時全部都做。注意力檢查題不算在內、一定出現。
+ * 抽題方式是「平均分配」：優先出被派出次數最少的題目，同樣少的再隨機挑，
+ * 讓每一題累積的作答人數盡量一樣。
+ */
+function pickItems_(version, items, cfg) {
+  var raw = String(cfg['每人題數' + version] || '').trim();
+  var n = raw === '' ? (version === 'B' ? 20 : 0) : parseInt(raw, 10);
+  var att = items.filter(function (it) { return it.attention; });
+  var pool = items.filter(function (it) { return !it.attention; });
+  if (!n || n <= 0 || n >= pool.length) return pool.concat(att);
+
+  var props = PropertiesService.getScriptProperties();
+  var key = 'served_' + version;
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var counts = JSON.parse(props.getProperty(key) || '{}');
+    var picked = pool.map(function (it) { return { it: it, c: counts[it.id] || 0, r: Math.random() }; })
+      .sort(function (a, b) { return a.c - b.c || a.r - b.r; })
+      .slice(0, n)
+      .map(function (x) { return x.it; });
+    picked.forEach(function (it) { counts[it.id] = (counts[it.id] || 0) + 1; });
+    props.setProperty(key, JSON.stringify(counts));
+    return picked.concat(att);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** 想重新開始平均分配（例如正式施測前清掉測試次數）時，在編輯器執行一次。 */
+function resetServedCounts() {
+  var props = PropertiesService.getScriptProperties();
+  props.deleteProperty('served_A');
+  props.deleteProperty('served_B');
 }
 
 /** 開始作答：記錄參與者與基本資料。 */
@@ -178,6 +217,8 @@ function setup() {
       ['問卷標題', '網路用語理解問卷'],
       ['預估時間A', '10'],
       ['預估時間B', '15'],
+      ['每人題數A', ''],
+      ['每人題數B', '20'],
       ['課程名稱', ''],
       ['研究目的', ''],
       ['實驗流程A', ''],
