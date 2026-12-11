@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>網路用語理解問卷</title>
+<style>
+  :root {
+    --bg: #f7f6f3; --card: #ffffff; --text: #1f1f1f; --muted: #6b6b6b;
+    --line: #e3e1dc; --accent: #2f6f5e; --accent-soft: #e6f1ed; --warn: #9a4b1c;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+    font-size: 17px; line-height: 1.65; }
+  main { max-width: 640px; margin: 0 auto; padding: 24px 16px 64px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 24px 20px; }
+  h1 { font-size: 1.35rem; margin: 0 0 16px; }
+  h2 { font-size: 1.05rem; margin: 24px 0 8px; }
+  p { margin: 0 0 12px; }
+  .muted { color: var(--muted); font-size: .92rem; }
+  .notice { background: #fbf3e8; border-left: 4px solid var(--warn); padding: 10px 12px; border-radius: 6px; margin: 12px 0; font-size: .95rem; }
+  .progress { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-bottom: 8px; }
+  .progress > div { height: 100%; background: var(--accent); width: 0; transition: width .2s; }
+  .counter { color: var(--muted); font-size: .85rem; margin-bottom: 16px; }
+  .context { color: var(--muted); margin-bottom: 8px; }
+  .meme { font-size: 1.45rem; font-weight: 700; background: var(--accent-soft); border-radius: 10px; padding: 18px 16px; text-align: center; margin-bottom: 8px; word-break: break-word; }
+  .q { font-weight: 600; margin: 22px 0 8px; }
+  .opts { display: flex; flex-direction: column; gap: 8px; }
+  .opts.row { flex-direction: row; flex-wrap: wrap; }
+  .opts.row label { flex: 1 1 calc(50% - 8px); }
+  label.opt { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1.5px solid var(--line);
+    border-radius: 10px; cursor: pointer; background: #fff; transition: border-color .1s, background .1s; }
+  label.opt:hover { border-color: #bdbab3; }
+  label.opt input { margin-top: 5px; accent-color: var(--accent); flex: none; }
+  label.opt.on { border-color: var(--accent); background: var(--accent-soft); }
+  input[type=text] { width: 100%; font: inherit; padding: 12px 14px; border: 1.5px solid var(--line); border-radius: 10px; }
+  input[type=text]:focus { outline: none; border-color: var(--accent); }
+  .field { margin-bottom: 20px; }
+  .field-label { font-weight: 600; margin-bottom: 8px; }
+  button.primary { display: block; width: 100%; margin-top: 28px; padding: 14px; font: inherit; font-weight: 700;
+    color: #fff; background: var(--accent); border: 0; border-radius: 10px; cursor: pointer; }
+  button.primary:disabled { background: #b9c9c3; cursor: not-allowed; }
+  .check { display: flex; gap: 10px; align-items: flex-start; margin-top: 16px; }
+  .check input { margin-top: 6px; accent-color: var(--accent); }
+  .code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 1.3rem; letter-spacing: .08em;
+    background: var(--accent-soft); padding: 10px 14px; border-radius: 8px; display: inline-block; }
+  .center { text-align: center; }
+  .spinner { width: 28px; height: 28px; border: 3px solid var(--line); border-top-color: var(--accent);
+    border-radius: 50%; margin: 24px auto; animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .err { color: #a02c2c; }
+</style>
+</head>
+<body>
+<main><div class="card" id="app"><div class="spinner"></div><p class="center muted">載入中…</p></div></main>
+
+<script>
+/* =========================================================
+ * 可以改的地方 1：Apps Script 部署網址
+ * 部署後把網址貼在這裡（以 /exec 結尾）。
+ * 還沒貼網址，或網址後面加 ?demo=1 時，會進入「預覽模式」：
+ * 用內建範例題目跑一遍，資料不會送出。
+ * ========================================================= */
+var API_URL = 'https://script.google.com/macros/s/AKfycbz3bF-_PHPXxvLcTfqFE0Nxj9ZA-lKVFaQMn2z7TRRfPu4PEA9YlmPSqbkRuS8bcEJ-/exec';
+
+/* =========================================================
+ * 可以改的地方 2：基本資料題
+ * type: radio（單選）或 checkbox（可複選）
+ * key 會變成「參與者」工作表的欄位名稱
+ * ========================================================= */
+var DEMOGRAPHICS = [
+  { key: '年齡層', label: '你的年齡', type: 'radio', options: ['18–20 歲', '21–24 歲', '25–29 歲', '30–39 歲', '40 歲以上'] },
+  { key: '成長地', label: '你主要在哪裡長大？', type: 'radio', options: ['臺灣', '中國大陸', '香港／澳門', '馬來西亞／新加坡', '其他'] },
+  { key: '社群時間', label: '平均每天使用社群媒體多久？', type: 'radio', options: ['1 小時以內', '1–3 小時', '3–5 小時', '5 小時以上'] },
+  { key: '常用平台', label: '你常用哪些平台？（可複選）', type: 'checkbox',
+    options: ['Threads', 'Instagram', 'Facebook', 'Dcard', 'PTT', 'YouTube', 'TikTok／抖音', '小紅書', 'X（Twitter）', '巴哈姆特', 'bilibili', '以上皆無'] },
+  { key: '台語程度', label: '你的台語程度', type: 'radio', options: ['流利', '聽得懂，也會說一些', '只聽得懂一點', '不會'] },
+  { key: '動漫頻率', label: '你看動漫的頻率', type: 'radio', options: ['經常', '偶爾', '幾乎不看'] }
+];
+var DONT_KNOW = '不知道';
+
+/* ========================================================= */
+
+var PARAMS = new URLSearchParams(location.search);
+var DEMO = PARAMS.get('demo') === '1' || !/^https:\/\//.test(API_URL);
+
+/* ---------- 和 Apps Script 溝通 ---------- */
+
+function checkJson(j) {
+  if (!j || j.ok === false) throw new Error((j && j.error) || '伺服器沒有回應');
+  return j;
+}
+function apiGet(params) {
+  if (DEMO) return Promise.resolve(demoSurvey(params.v));
+  return fetch(API_URL + '?' + new URLSearchParams(params).toString())
+    .then(function (r) { return r.json(); }).then(checkJson);
+}
+function apiPost(action, data) {
+  if (DEMO) return new Promise(function (res) { setTimeout(function () { res({ ok: true }); }, 150); });
+  return fetch(API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // 避免 CORS 預檢
+    body: JSON.stringify({ action: action, data: data })
+  }).then(function (r) { return r.json(); }).then(checkJson);
+}
+
+/* ---------- 預覽模式用的範例（正式施測時題目來自試算表） ---------- */
+
+function demoSurvey(v) {
+  v = v === 'A' ? 'A' : 'B';
+  var items = [
+    { id: 'D01', v: 'AB', context: '朋友在 Threads 一張很美的旅遊照下留言：', text: '什枕能夢', type: 'mc', question: '這句留言最可能是什麼意思？',
+      options: ['太美好了，羨慕到像在做夢', '勸對方不要想太多，做夢就好', '推薦一款可以幫助睡眠的枕頭', '不知道'] },
+    { id: 'D02', v: 'AB', context: '看到一支很荒謬的 AI 生成影片，留言區有人說：', text: '黃仁勳，這就是你想要的世界嗎', type: 'mc', question: '這句留言最可能想表達什麼？',
+      options: ['吐槽 AI 做出來的東西很荒謬', '真心詢問黃仁勳對未來的看法', '稱讚輝達的顯示卡很好用', '不知道'] },
+    { id: 'D03', v: 'B', context: '請接下去：', text: '一袋米要扛＿＿', type: 'text', question: '你會怎麼接？（不知道可以填「不知道」）', options: [] },
+    { id: 'ATT1', v: 'B', context: '這題是確認你有仔細閱讀。', text: '請直接選「香蕉」', type: 'mc', question: '請依照上面的指示作答。',
+      options: ['蘋果', '香蕉', '芭樂', '不知道'], attention: true },
+    { id: 'ATT2', v: 'A', context: '這題是確認你有仔細閱讀。', text: '請直接選「自己會用」', type: 'none', question: '', options: [], attention: true }
+  ].filter(function (it) { return it.v.indexOf(v) !== -1; }).map(function (it) {
+    var type = v === 'A' ? 'none' : it.type;
+    return { id: it.id, context: it.context, text: it.text, type: type, question: it.question, options: it.options,
+      askFamiliarity: !(it.attention && type !== 'none'), attention: !!it.attention };
+  });
+  return { ok: true, version: v, familiarity: ['沒看過', '看過但不懂', '看過也懂', '自己會用'], items: items, config: {
+    '問卷標題': '網路用語理解問卷（預覽）',
+    '同意說明': '這是預覽模式，用範例題目示範作答流程，資料不會送出。\n\n作答約需 {時間} 分鐘。',
+    '內容提醒': '少數題目含有網路上的玩笑用語，可能包含輕微不雅的字眼。',
+    '預估時間A': '10', '預估時間B': '15',
+    '結束訊息': '感謝你的作答！（預覽模式沒有儲存任何資料）'
+  } };
+}
+
+var app = document.getElementById('app');
+var S = { version: 'B', config: {}, familiarity: [], items: [], pid: '', idx: 0, queue: [], sending: false, finished: false };
+
+function el(tag, attrs, children) {
+  var n = document.createElement(tag);
+  if (attrs) Object.keys(attrs).forEach(function (k) {
+    if (k === 'text') n.textContent = attrs[k];
+    else if (k === 'class') n.className = attrs[k];
+    else if (k.slice(0, 2) === 'on') n.addEventListener(k.slice(2), attrs[k]);
+    else n.setAttribute(k, attrs[k]);
+  });
+  (children || []).forEach(function (c) { if (c) n.appendChild(c); });
+  return n;
+}
+function clear() { while (app.firstChild) app.removeChild(app.firstChild); window.scrollTo(0, 0); }
+function paragraphs(text) {
+  return String(text || '').split(/\n\s*\n|\n/).filter(function (s) { return s.trim(); })
+    .map(function (s) { return el('p', { text: s.trim() }); });
+}
+function shuffle(a) {
+  a = a.slice();
+  for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)); var t = a[i]; a[i] = a[j]; a[j] = t; }
+  return a;
+}
+function makePid() {
+  var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', out = '';
+  var buf = new Uint32Array(8);
+  (window.crypto || window.msCrypto).getRandomValues(buf);
+  for (var i = 0; i < 8; i++) out += chars[buf[i] % chars.length];
+  return out;
+}
+function now() { return (window.performance && performance.now) ? performance.now() : Date.now(); }
+
+function showError(msg) {
+  clear();
+  app.appendChild(el('h1', { text: '發生問題' }));
+  app.appendChild(el('p', { class: 'err', text: msg }));
+  app.appendChild(el('p', { class: 'muted', text: '請重新整理頁面再試一次；如果還是不行，請聯絡研究者。' }));
+}
+
+/* ---------- 啟動 ---------- */
+
+function boot() {
+  if (DEMO) {
+    var b = el('div', { text: '預覽模式：使用範例題目，資料不會送出' });
+    b.style.cssText = 'background:#fff4d6;color:#6b4e00;text-align:center;padding:8px;font-size:.9rem;';
+    document.body.insertBefore(b, document.body.firstChild);
+  }
+  var v = (PARAMS.get('v') || 'B').toUpperCase() === 'A' ? 'A' : 'B';
+  apiGet({ action: 'survey', v: v }).then(function (data) {
+    S.version = data.version; S.config = data.config || {}; S.familiarity = data.familiarity; S.pid = makePid();
+    S.items = shuffle(data.items || []);
+    if (S.config['問卷標題']) document.title = S.config['問卷標題'];
+    if (!S.items.length) { showError('目前沒有題目。'); return; }
+    showConsent();
+  }).catch(function (e) { showError('無法載入問卷：' + (e && e.message ? e.message : e)); });
+}
+
+/* ---------- 同意頁 ---------- */
+
+function showConsent() {
+  clear();
+  var c = S.config;
+  var minutes = c['預估時間' + S.version] || '';
+  app.appendChild(el('h1', { text: c['問卷標題'] || '網路用語理解問卷' }));
+  paragraphs(String(c['同意說明'] || '').replace(/\{時間\}/g, minutes)).forEach(function (p) { app.appendChild(p); });
+  if (c['內容提醒']) app.appendChild(el('div', { class: 'notice', text: c['內容提醒'] }));
+
+  var box = el('input', { type: 'checkbox', id: 'agree' });
+  var btn = el('button', { class: 'primary', text: '開始', disabled: 'disabled', onclick: showDemographics });
+  box.addEventListener('change', function () { btn.disabled = !box.checked; });
+  app.appendChild(el('label', { class: 'check', for: 'agree' }, [box, el('span', { text: '我已年滿 18 歲，讀過以上說明，並同意參加。' })]));
+  app.appendChild(btn);
+}
+
+/* ---------- 基本資料 ---------- */
+
+function showDemographics() {
+  clear();
+  app.appendChild(el('h1', { text: '先認識一下你' }));
+  app.appendChild(el('p', { class: 'muted', text: '這些資料只用來做整體分析，不會用來辨識你。' }));
+  var answers = {};
+  var btn = el('button', { class: 'primary', text: '下一步', disabled: 'disabled' });
+
+  function check() {
+    btn.disabled = !DEMOGRAPHICS.every(function (q) {
+      var a = answers[q.key]; return q.type === 'checkbox' ? (a && a.length) : !!a;
+    });
+  }
+
+  DEMOGRAPHICS.forEach(function (q, qi) {
+    var wrap = el('div', { class: 'opts' + (q.options.length > 6 ? ' row' : '') });
+    q.options.forEach(function (o, oi) {
+      var id = 'd' + qi + '_' + oi;
+      var input = el('input', { type: q.type, name: 'd' + qi, id: id, value: o });
+      var lab = el('label', { class: 'opt', for: id }, [input, el('span', { text: o })]);
+      input.addEventListener('change', function () {
+        if (q.type === 'checkbox') {
+          var picked = Array.prototype.slice.call(wrap.querySelectorAll('input:checked')).map(function (x) { return x.value; });
+          answers[q.key] = picked;
+        } else {
+          answers[q.key] = o;
+        }
+        Array.prototype.forEach.call(wrap.querySelectorAll('label.opt'), function (l) {
+          l.classList.toggle('on', l.querySelector('input').checked);
+        });
+        check();
+      });
+      wrap.appendChild(lab);
+    });
+    app.appendChild(el('div', { class: 'field' }, [el('div', { class: 'field-label', text: q.label }), wrap]));
+  });
+
+  btn.addEventListener('click', function () {
+    btn.disabled = true;
+    var demo = {};
+    Object.keys(answers).forEach(function (k) { demo[k] = Array.isArray(answers[k]) ? answers[k].join('、') : answers[k]; });
+    btn.textContent = '送出中…';
+    apiPost('start', { pid: S.pid, version: S.version, demographics: demo, ua: navigator.userAgent })
+      .then(function () { showIntro(); })
+      .catch(function () {
+        btn.disabled = false; btn.textContent = '下一步';
+        if (!document.getElementById('demo-err')) {
+          app.appendChild(el('p', { id: 'demo-err', class: 'err center', text: '送出失敗，請檢查網路後再按一次。' }));
+        }
+      });
+  });
+  app.appendChild(btn);
+}
+
+/* ---------- 作答說明 ---------- */
+
+function showIntro() {
+  clear();
+  window.addEventListener('beforeunload', warnLeave);
+  app.appendChild(el('h1', { text: '作答說明' }));
+  if (S.version === 'A') {
+    app.appendChild(el('p', { text: '接下來會出現一些網路上的說法。請依照第一直覺，選出你對它的熟悉程度。點選後會自動跳到下一題。' }));
+  } else {
+    app.appendChild(el('p', { text: '接下來會出現一些網路上的說法。每題請先選你對它的熟悉程度，再回答下面的問題。' }));
+    app.appendChild(el('p', { text: '不確定的話請選「不知道」，不用硬猜；查資料或問別人會讓結果失準，請直接依你自己的理解作答。' }));
+  }
+  app.appendChild(el('p', { class: 'muted', text: '共 ' + S.items.length + ' 題，題目順序每個人都不一樣。' }));
+  app.appendChild(el('button', { class: 'primary', text: '開始作答', onclick: function () { S.idx = 0; showItem(); } }));
+}
+
+function warnLeave(e) { if (!S.finished) { e.preventDefault(); e.returnValue = ''; } }
+
+/* ---------- 題目 ---------- */
+
+function optionGroup(name, options, onPick, rowLayout) {
+  var wrap = el('div', { class: 'opts' + (rowLayout ? ' row' : '') });
+  options.forEach(function (o, i) {
+    var id = name + '_' + i;
+    var input = el('input', { type: 'radio', name: name, id: id, value: o });
+    input.addEventListener('change', function () {
+      Array.prototype.forEach.call(wrap.querySelectorAll('label.opt'), function (l) {
+        l.classList.toggle('on', l.querySelector('input').checked);
+      });
+      onPick(o);
+    });
+    wrap.appendChild(el('label', { class: 'opt', for: id }, [input, el('span', { text: o })]));
+  });
+  return wrap;
+}
+
+function showItem() {
+  if (S.idx >= S.items.length) { showFinishing(); return; }
+  clear();
+  var it = S.items[S.idx];
+  var t0 = now(), tFirst = null;
+  var r = { familiarity: '', answer: '', optionOrder: '' };
+  function touched() { if (tFirst === null) tFirst = Math.round(now() - t0); }
+
+  var bar = el('div', { class: 'progress' }, [el('div')]);
+  bar.firstChild.style.width = Math.round(S.idx / S.items.length * 100) + '%';
+  app.appendChild(bar);
+  app.appendChild(el('div', { class: 'counter', text: '第 ' + (S.idx + 1) + ' / ' + S.items.length + ' 題' }));
+  if (it.context) app.appendChild(el('div', { class: 'context', text: it.context }));
+  app.appendChild(el('div', { class: 'meme', text: it.text }));
+
+  var famOnly = (S.version === 'A') || it.type === 'none';
+  var btn = el('button', { class: 'primary', text: S.idx === S.items.length - 1 ? '完成' : '下一題', disabled: 'disabled' });
+
+  function ready() {
+    var okFam = !it.askFamiliarity || !!r.familiarity;
+    var okAns = famOnly ? true : (r.answer && String(r.answer).trim() !== '');
+    return okFam && okAns;
+  }
+  function refresh() { btn.disabled = !ready(); }
+
+  function submit() {
+    if (!ready() || btn.dataset.sent) return;
+    btn.dataset.sent = '1'; btn.disabled = true;
+    enqueue({
+      pid: S.pid, version: S.version, order: S.idx + 1, itemId: it.id,
+      familiarity: r.familiarity, answer: String(r.answer || '').trim(), optionOrder: r.optionOrder,
+      rt: Math.round(now() - t0), rtFirst: tFirst
+    });
+    S.idx++;
+    showItem();
+  }
+  btn.addEventListener('click', submit);
+
+  if (it.askFamiliarity) {
+    app.appendChild(el('div', { class: 'q', text: '你看過這個說法嗎？' }));
+    app.appendChild(optionGroup('fam', S.familiarity, function (v) {
+      touched(); r.familiarity = v; refresh();
+      if (famOnly) setTimeout(submit, 250);           // 只問熟悉度時，點了就自動下一題
+    }, true));
+  }
+
+  if (!famOnly) {
+    app.appendChild(el('div', { class: 'q', text: it.question || '這是什麼意思？' }));
+    if (it.type === 'mc') {
+      var opts = it.options.filter(function (o) { return o !== DONT_KNOW; });
+      opts = shuffle(opts);
+      if (it.options.indexOf(DONT_KNOW) !== -1) opts.push(DONT_KNOW);
+      r.optionOrder = opts.join('|');
+      app.appendChild(optionGroup('ans', opts, function (v) { touched(); r.answer = v; refresh(); }, false));
+    } else {
+      var input = el('input', { type: 'text', maxlength: '100', autocomplete: 'off', placeholder: '請輸入你的答案' });
+      input.addEventListener('input', function () { touched(); r.answer = input.value; refresh(); });
+      input.addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
+      app.appendChild(input);
+    }
+  }
+
+  if (!famOnly || !it.askFamiliarity) app.appendChild(btn);
+}
+
+/* ---------- 送出佇列（失敗自動重試） ---------- */
+
+function enqueue(rec) { S.queue.push({ rec: rec, tries: 0 }); pump(); }
+
+function pump() {
+  if (S.sending || !S.queue.length) { if (!S.queue.length && S.onDrained) { var f = S.onDrained; S.onDrained = null; f(); } return; }
+  S.sending = true;
+  var job = S.queue[0];
+  apiPost('save', job.rec)
+    .then(function () { S.queue.shift(); S.sending = false; pump(); })
+    .catch(function () {
+      job.tries++; S.sending = false;
+      var wait = Math.min(30000, 1000 * Math.pow(2, job.tries));
+      setTimeout(pump, wait);
+    });
+}
+
+/* ---------- 結束 ---------- */
+
+function showFinishing() {
+  clear();
+  app.appendChild(el('div', { class: 'spinner' }));
+  app.appendChild(el('p', { class: 'center', text: '正在送出最後的答案，請不要關閉頁面…' }));
+  var slow = setTimeout(function () {
+    app.appendChild(el('p', { class: 'center muted', text: '網路好像有點慢，系統會自動重試。你的代碼是 ' + S.pid + '，如果等太久，請把代碼告訴研究者。' }));
+  }, 15000);
+  S.onDrained = function () {
+    apiPost('finish', { pid: S.pid })
+      .then(function () { clearTimeout(slow); showEnd(); })
+      .catch(function () { clearTimeout(slow); showEnd(); });
+  };
+  pump();
+}
+
+function showEnd() {
+  S.finished = true;
+  clear();
+  app.appendChild(el('h1', { text: '作答完成' }));
+  paragraphs(S.config['結束訊息'] || '感謝你的作答！').forEach(function (p) { app.appendChild(p); });
+  app.appendChild(el('p', { class: 'center' }, [el('span', { class: 'code', text: S.pid })]));
+  app.appendChild(el('p', { class: 'muted center', text: '現在可以關閉這個頁面了。' }));
+}
+
+boot();
+</script>
+</body>
+</html>
