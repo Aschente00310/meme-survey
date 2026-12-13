@@ -23,8 +23,8 @@ var SHEETS = {
   PART: '參與者'
 };
 
-var ITEM_HEADERS = ['item_id', '問卷', '標籤', '情境', '顯示文字', '題型', '問題', '選項', '正確答案', '注意力檢查', '類型', '主要技巧'];
-var RESP_HEADERS = ['時間', '參與者ID', '問卷版本', '順序', 'item_id', '熟悉度', '回答', '選項呈現順序', '是否正確', '作答時間ms', '首次點選ms'];
+var ITEM_HEADERS = ['item_id', '問卷', '標籤', '情境', '顯示文字', '圖片', '題型', '問題', '選項', '正確答案', '注意力檢查', '類型', '主要技巧'];
+var RESP_HEADERS = ['時間', '參與者ID', '問卷版本', '順序', 'item_id', '熟悉度', '回答', '選項呈現順序', '是否正確', '作答時間ms', '首次點選ms', '圖片載入失敗'];
 var PART_HEADERS = ['參與者ID', '問卷版本', '開始時間', '結束時間', '完成', '裝置'];
 
 var FAMILIARITY = ['沒看過', '看過但不懂', '看過也懂', '自己會用'];
@@ -85,6 +85,7 @@ function getSurvey(version) {
       type: type,                                     // mc / text / none
       question: String(it['問題'] || ''),
       options: splitOptions_(it['選項']),
+      image: String(it['圖片'] || '').trim(),          // 圖片網址，或 images/檔名（放在 GitHub 儲存庫）
       askFamiliarity: !(isAttention && type !== 'none'),
       attention: isAttention
     };
@@ -179,7 +180,8 @@ function saveItem(r) {
       '選項呈現順序': String(r.optionOrder || '').slice(0, 500),
       '是否正確': correct,
       '作答時間ms': Number(r.rt) || '',
-      '首次點選ms': r.rtFirst == null ? '' : Number(r.rtFirst)
+      '首次點選ms': r.rtFirst == null ? '' : Number(r.rtFirst),
+      '圖片載入失敗': r.imgFailed ? 'Y' : ''
     });
     return { ok: true };
   } finally {
@@ -250,6 +252,7 @@ function setup() {
       ['ATT2', 'A', '注意力檢查（A版）', '這題是確認你有仔細閱讀。', '請直接選「自己會用」', 'none', '',
         '', '自己會用', 'Y', '', '']
     ];
+    demo = demo.map(function (r) { return r.slice(0, 5).concat([''], r.slice(5)); });   // 補上「圖片」欄
     items.getRange(2, 1, demo.length, ITEM_HEADERS.length).setValues(demo);
     items.setFrozenRows(1);
   }

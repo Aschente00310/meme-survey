@@ -27,6 +27,7 @@
   .context { color: var(--muted); margin-bottom: 8px; }
   .meme { font-size: 1.45rem; font-weight: 700; background: var(--accent-soft); border-radius: 10px; padding: 18px 16px; text-align: center; margin-bottom: 8px; word-break: break-word; }
   .q { font-weight: 600; margin: 22px 0 8px; }
+  .meme-img { display: block; max-width: 100%; max-height: 55vh; margin: 0 auto 12px; border-radius: 10px; border: 1px solid var(--line); }
   .opts { display: flex; flex-direction: column; gap: 8px; }
   .opts.row { flex-direction: row; flex-wrap: wrap; }
   .opts.row label { flex: 1 1 calc(50% - 8px); }
@@ -223,7 +224,11 @@ function boot() {
   var v = (PARAMS.get('v') || 'B').toUpperCase() === 'A' ? 'A' : 'B';
   apiGet({ action: 'survey', v: v }).then(function (data) {
     S.version = data.version; S.config = data.config || {}; S.familiarity = data.familiarity; S.pid = makePid();
-    S.items = shuffle(data.items || []);
+    var all = data.items || [];
+    var textItems = all.filter(function (it) { return !it.image; });
+    var imageItems = all.filter(function (it) { return !!it.image; });
+    S.items = shuffle(textItems).concat(shuffle(imageItems));   // 圖片題集中放在最後
+    S.firstImageIdx = imageItems.length ? textItems.length : -1;
     if (S.config['問卷標題']) document.title = S.config['問卷標題'];
     if (!S.items.length) { showError('目前沒有題目。'); return; }
     showConsent();
@@ -247,6 +252,9 @@ function showConsent() {
     if (!String(text).trim()) return;
     app.appendChild(el('h2', { text: sec.title }));
     paragraphs(fill(text)).forEach(function (p) { app.appendChild(p); });
+    if (/^實驗流程/.test(sec.key) && S.firstImageIdx >= 0) {
+      app.appendChild(el('p', { text: '其中最後 ' + (S.items.length - S.firstImageIdx) + ' 題會附上圖片。' }));
+    }
   });
 
   var btn = el('button', { class: 'primary', text: '同意並開始', disabled: 'disabled', onclick: showDemographics });
@@ -366,8 +374,26 @@ function optionGroup(name, options, onPick, rowLayout) {
   return wrap;
 }
 
+function safeImageUrl(u) {
+  u = String(u || '').trim();
+  if (/^https:\/\/[^\s"'<>]+$/i.test(u)) return u;
+  if (/^images\/[\w\-.\/]+$/.test(u) && u.indexOf('..') === -1) return u;   // 放在 GitHub 儲存庫 images/ 資料夾的圖
+  return '';
+}
+
+function showImageIntro() {
+  clear();
+  S.imageIntroShown = true;
+  var n = S.items.length - S.firstImageIdx;
+  app.appendChild(el('h1', { text: '接下來是圖片題' }));
+  app.appendChild(el('p', { text: '接下來 ' + n + ' 題會附上一張圖片。請先看圖，再回答熟悉度和下面的問題。' }));
+  app.appendChild(el('p', { class: 'muted', text: '圖片載入可能需要幾秒鐘。如果圖片一直沒有出現，請選「不知道」並繼續。' }));
+  app.appendChild(el('button', { class: 'primary', text: '繼續', onclick: showItem }));
+}
+
 function showItem() {
   if (S.idx >= S.items.length) { showFinishing(); return; }
+  if (S.idx === S.firstImageIdx && !S.imageIntroShown) { showImageIntro(); return; }
   clear();
   var it = S.items[S.idx];
   var t0 = now(), tFirst = null;
@@ -379,7 +405,16 @@ function showItem() {
   app.appendChild(bar);
   app.appendChild(el('div', { class: 'counter', text: '第 ' + (S.idx + 1) + ' / ' + S.items.length + ' 題' }));
   if (it.context) app.appendChild(el('div', { class: 'context', text: it.context }));
-  app.appendChild(el('div', { class: 'meme', text: it.text }));
+  var imgUrl = safeImageUrl(it.image);
+  if (imgUrl) {
+    var img = el('img', { class: 'meme-img', alt: '題目圖片', src: imgUrl });
+    img.addEventListener('error', function () {
+      r.imgFailed = true;
+      img.replaceWith(el('p', { class: 'err center', text: '圖片載入失敗，請選「不知道」並繼續。' }));
+    });
+    app.appendChild(img);
+  }
+  if (it.text) app.appendChild(el('div', { class: 'meme', text: it.text }));
 
   var famOnly = (S.version === 'A') || it.type === 'none';
   var btn = el('button', { class: 'primary', text: S.idx === S.items.length - 1 ? '完成' : '下一題', disabled: 'disabled' });
@@ -397,7 +432,7 @@ function showItem() {
     enqueue({
       pid: S.pid, version: S.version, order: S.idx + 1, itemId: it.id,
       familiarity: r.familiarity, answer: String(r.answer || '').trim(), optionOrder: r.optionOrder,
-      rt: Math.round(now() - t0), rtFirst: tFirst
+      rt: Math.round(now() - t0), rtFirst: tFirst, imgFailed: !!r.imgFailed
     });
     S.idx++;
     showItem();
@@ -405,7 +440,7 @@ function showItem() {
   btn.addEventListener('click', submit);
 
   if (it.askFamiliarity) {
-    app.appendChild(el('div', { class: 'q', text: '你看過這個說法嗎？' }));
+    app.appendChild(el('div', { class: 'q', text: imgUrl ? '你看過這張圖嗎？' : '你看過這個說法嗎？' }));
     app.appendChild(optionGroup('fam', S.familiarity, function (v) {
       touched(); r.familiarity = v; refresh();
       if (famOnly) setTimeout(submit, 250);           // 只問熟悉度時，點了就自動下一題
