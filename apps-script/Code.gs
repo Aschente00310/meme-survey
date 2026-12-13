@@ -95,13 +95,13 @@ function getSurvey(version) {
 
 /**
  * 每人題數：「設定」工作表的「每人題數A」「每人題數B」。
- * B 留白或沒有這一列時預設 20 題；A 留白時全部都做。注意力檢查題不算在內、一定出現。
+ * 留白或沒有這一列時，題庫裡的題目全部都做。注意力檢查題不算在內、一定出現。
  * 抽題方式是「平均分配」：優先出被派出次數最少的題目，同樣少的再隨機挑，
  * 讓每一題累積的作答人數盡量一樣。
  */
 function pickItems_(version, items, cfg) {
   var raw = String(cfg['每人題數' + version] || '').trim();
-  var n = raw === '' ? (version === 'B' ? 20 : 0) : parseInt(raw, 10);
+  var n = raw === '' ? 0 : parseInt(raw, 10);
   var att = items.filter(function (it) { return it.attention; });
   var pool = items.filter(function (it) { return !it.attention; });
   if (!n || n <= 0 || n >= pool.length) return pool.concat(att);
@@ -218,7 +218,7 @@ function setup() {
       ['預估時間A', '10'],
       ['預估時間B', '15'],
       ['每人題數A', ''],
-      ['每人題數B', '20'],
+      ['每人題數B', ''],
       ['課程名稱', ''],
       ['研究目的', ''],
       ['實驗流程A', ''],
