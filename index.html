@@ -137,16 +137,25 @@ function checkJson(j) {
 }
 function apiGet(params) {
   if (DEMO) return Promise.resolve(demoSurvey(params.v));
-  return fetch(API_URL + '?' + new URLSearchParams(params).toString())
+  return fetchWithTimeout(API_URL + '?' + new URLSearchParams(params).toString(), {}, 30000)
     .then(function (r) { return r.json(); }).then(checkJson);
 }
 function apiPost(action, data) {
   if (DEMO) return new Promise(function (res) { setTimeout(function () { res({ ok: true }); }, 150); });
-  return fetch(API_URL, {
+  return fetchWithTimeout(API_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // 避免 CORS 預檢
     body: JSON.stringify({ action: action, data: data })
-  }).then(function (r) { return r.json(); }).then(checkJson);
+  }, 25000).then(function (r) { return r.json(); }).then(checkJson);
+}
+/* 伺服器偶爾會卡住不回應；超過時間就放棄這次、交給重試（後端會擋掉重複寫入）。 */
+function fetchWithTimeout(url, opts, ms) {
+  if (typeof AbortController === 'undefined') return fetch(url, opts);
+  var ctl = new AbortController();
+  var timer = setTimeout(function () { ctl.abort(); }, ms);
+  opts.signal = ctl.signal;
+  return fetch(url, opts).then(function (r) { clearTimeout(timer); return r; },
+    function (e) { clearTimeout(timer); throw e; });
 }
 
 /* ---------- 預覽模式用的範例（正式施測時題目來自試算表） ---------- */

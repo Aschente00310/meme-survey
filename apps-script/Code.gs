@@ -67,17 +67,12 @@ function doPost(e) {
 
 /** 全站每分鐘寫入次數上限。 */
 function underRateLimit_() {
+  // 不上鎖的粗略計數就夠用了（同時有幾筆一起進來，差幾筆沒關係），避免多搶一次鎖拖慢速度
   var cache = CacheService.getScriptCache();
   var key = 'rate_' + Math.floor(Date.now() / 60000);
-  var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try {
-    var n = Number(cache.get(key) || 0) + 1;
-    cache.put(key, String(n), 120);
-    return n <= MAX_WRITES_PER_MINUTE;
-  } finally {
-    lock.releaseLock();
-  }
+  var n = Number(cache.get(key) || 0) + 1;
+  cache.put(key, String(n), 120);
+  return n <= MAX_WRITES_PER_MINUTE;
 }
 
 function json_(obj) {
@@ -354,16 +349,23 @@ function getConfig_() {
   return out;
 }
 
+/** 讀取題目（快取 60 秒，減少每次作答都要整張表重讀的時間；改題目後最多 1 分鐘生效）。 */
 function readItems_() {
+  var cache = CacheService.getScriptCache();
+  var hit = cache.get('items_cache');
+  if (hit) return JSON.parse(hit);
   var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEETS.ITEMS);
   if (!sh || sh.getLastRow() < 2) return [];
   var values = sh.getRange(1, 1, sh.getLastRow(), sh.getLastColumn()).getValues();
   var headers = values.shift().map(function (h) { return String(h).trim(); });
-  return values.filter(function (r) { return String(r[0]).trim() !== ''; }).map(function (r) {
+  var items = values.filter(function (r) { return String(r[0]).trim() !== ''; }).map(function (r) {
     var o = {};
-    headers.forEach(function (h, i) { o[h] = r[i]; });
+    headers.forEach(function (h, i) { o[h] = String(r[i]); });
     return o;
   });
+  var json = JSON.stringify(items);
+  if (json.length < 90000) cache.put('items_cache', json, 60);
+  return items;
 }
 
 function findItem_(id) {
