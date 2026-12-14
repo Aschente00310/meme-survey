@@ -24,7 +24,7 @@ var SHEETS = {
 };
 
 var ITEM_HEADERS = ['item_id', '問卷', '標籤', '情境', '顯示文字', '圖片', '題型', '問題', '選項', '正確答案', '注意力檢查', '類型', '主要技巧'];
-var RESP_HEADERS = ['時間', '參與者ID', '問卷版本', '順序', 'item_id', '熟悉度', '回答', '選項呈現順序', '是否正確', '作答時間ms', '首次點選ms', '圖片載入失敗'];
+var RESP_HEADERS = ['時間', '參與者ID', '問卷版本', '順序', 'item_id', '熟悉度', '回答', '選項呈現順序', '是否正確', '作答時間ms', '首次點選ms'];
 var PART_HEADERS = ['參與者ID', '問卷版本', '開始時間', '結束時間', '完成', '裝置'];
 
 var FAMILIARITY = ['沒看過', '看過但不懂', '看過也懂', '自己會用'];
@@ -229,8 +229,7 @@ function saveItem(r) {
       '選項呈現順序': String(r.optionOrder || '').slice(0, 500),
       '是否正確': correct,
       '作答時間ms': Number(r.rt) || '',
-      '首次點選ms': r.rtFirst == null ? '' : Number(r.rtFirst),
-      '圖片載入失敗': r.imgFailed ? 'Y' : ''
+      '首次點選ms': r.rtFirst == null ? '' : Number(r.rtFirst)
     });
     cache.put(doneKey, '1', CACHE_SECONDS);
     cache.put(countKey, String(count + 1), CACHE_SECONDS);
