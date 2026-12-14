@@ -29,6 +29,13 @@ var PART_HEADERS = ['參與者ID', '問卷版本', '開始時間', '結束時間
 
 var FAMILIARITY = ['沒看過', '看過但不懂', '看過也懂', '自己會用'];
 
+/* ---------- 防灌資料的檢查（2026-12-14 加入） ---------- */
+// 背景資料只接受這些欄位（和 index.html 的 DEMOGRAPHICS 一致），其他欄位一律丟掉，
+// 避免有人送奇怪的欄位名稱，讓「參與者」工作表多出一堆欄。
+var DEMO_KEYS = ['暱稱', '年齡層', '成長地', '社群時間', '常用平台', '迷因接觸頻率', '迷因使用頻率', '迷因自評熟悉度', '台語程度', '動漫頻率'];
+var MAX_WRITES_PER_MINUTE = 600;   // 整個問卷每分鐘最多寫入幾筆；超過就請網頁稍後重試
+var CACHE_SECONDS = 21600;         // 6 小時（CacheService 的上限）
+
 /* ---------- API 入口 ---------- */
 
 function doGet(e) {
@@ -45,15 +52,31 @@ function doPost(e) {
   try {
     var body = JSON.parse(e.postData.contents);
     var data = body.data || {};
-    if (!data.pid || !/^[A-Z0-9]{6,12}$/.test(String(data.pid))) throw new Error('bad pid');
+    if (!data.pid || !/^[A-Z0-9]{6,12}$/.test(String(data.pid))) throw new Error('bad request');
+    if (!underRateLimit_()) return json_({ ok: false, error: 'busy' });   // 網頁會自動稍後重試
     var out;
     if (body.action === 'start') out = startSession(data);
     else if (body.action === 'save') out = saveItem(data);
     else if (body.action === 'finish') out = finishSession(data.pid);
-    else throw new Error('unknown action');
+    else throw new Error('bad request');
     return json_(out);
   } catch (err) {
-    return json_({ ok: false, error: String(err && err.message || err) });
+    return json_({ ok: false, error: 'bad request' });   // 不把內部錯誤訊息回傳給外部
+  }
+}
+
+/** 全站每分鐘寫入次數上限。 */
+function underRateLimit_() {
+  var cache = CacheService.getScriptCache();
+  var key = 'rate_' + Math.floor(Date.now() / 60000);
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var n = Number(cache.get(key) || 0) + 1;
+    cache.put(key, String(n), 120);
+    return n <= MAX_WRITES_PER_MINUTE;
+  } finally {
+    lock.releaseLock();
   }
 }
 
@@ -132,11 +155,13 @@ function resetServedCounts() {
   props.deleteProperty('served_B');
 }
 
-/** 開始作答：記錄參與者與基本資料。 */
+/** 開始作答：記錄參與者與基本資料。同一個代碼重送時不會重複寫入。 */
 function startSession(payload) {
+  var cache = CacheService.getScriptCache();
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
+    if (pidStarted_(payload.pid)) return { ok: true };
     var row = {
       '參與者ID': payload.pid,
       '問卷版本': normalizeVersion_(payload.version),
@@ -145,37 +170,61 @@ function startSession(payload) {
       '裝置': String(payload.ua || '').slice(0, 200)
     };
     var demo = payload.demographics || {};
-    Object.keys(demo).slice(0, 20).forEach(function (k) { row[String(k).slice(0, 30)] = String(demo[k]).slice(0, 200); });
+    DEMO_KEYS.forEach(function (k) {
+      if (demo.hasOwnProperty(k)) row[k] = String(demo[k]).slice(0, k === '暱稱' ? 20 : 200);
+    });
     appendByHeaders_(getSheet_(SHEETS.PART, PART_HEADERS), row);
+    cache.put('started_' + payload.pid, '1', CACHE_SECONDS);
     return { ok: true };
   } finally {
     lock.releaseLock();
   }
 }
 
+/** 這個代碼是否已經開始作答（先查快取，查不到再查工作表）。 */
+function pidStarted_(pid) {
+  var cache = CacheService.getScriptCache();
+  if (cache.get('started_' + pid)) return true;
+  var sheet = getSheet_(SHEETS.PART, PART_HEADERS);
+  var found = sheet.getRange('A:A').createTextFinder(String(pid)).matchEntireCell(true).findNext();
+  if (found) cache.put('started_' + pid, '1', CACHE_SECONDS);
+  return !!found;
+}
+
 /** 儲存一題作答，並在伺服器端計分。 */
 function saveItem(r) {
   var version = normalizeVersion_(r.version);
   var item = findItem_(r.itemId);
+  // 以下情況直接略過、不寫入，但回傳 ok，讓網頁不會一直重試：
+  //   沒有先「開始作答」的代碼、不存在或不屬於這個版本的題目、同一題重複送出、單一代碼送太多筆
+  if (!pidStarted_(r.pid)) return { ok: true, ignored: true };
+  if (!item || String(item['問卷'] || '').toUpperCase().indexOf(version) === -1) return { ok: true, ignored: true };
+  var cache = CacheService.getScriptCache();
+  var doneKey = 'done_' + r.pid + '_' + String(item['item_id']);
+  var countKey = 'count_' + r.pid;
+  var familiarity = FAMILIARITY.indexOf(String(r.familiarity || '')) !== -1 ? String(r.familiarity) : '';
   var correct = '';
   if (item && String(item['正確答案'] || '').trim() !== '') {
     var type = String(item['題型'] || 'none').trim().toLowerCase();
     if (version === 'B' && type !== 'none') {
       correct = sameAnswer_(r.answer, item['正確答案']) ? 1 : 0;        // 主問卷：比對回答
     } else if (isYes_(item['注意力檢查'])) {
-      correct = sameAnswer_(r.familiarity, item['正確答案']) ? 1 : 0;   // 只問熟悉度的注意力檢查
+      correct = sameAnswer_(familiarity, item['正確答案']) ? 1 : 0;   // 只問熟悉度的注意力檢查
     }
   }
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
+    if (cache.get(doneKey)) return { ok: true, ignored: true };
+    var count = Number(cache.get(countKey) || 0);
+    if (count >= readItems_().length + 5) return { ok: true, ignored: true };
     appendByHeaders_(getSheet_(SHEETS.RESP, RESP_HEADERS), {
       '時間': new Date(),
       '參與者ID': r.pid,
       '問卷版本': version,
       '順序': Number(r.order) || '',
-      'item_id': String(r.itemId || '').slice(0, 40),
-      '熟悉度': String(r.familiarity || '').slice(0, 20),
+      'item_id': String(item['item_id']),
+      '熟悉度': familiarity,
       '回答': String(r.answer || '').slice(0, 200),
       '選項呈現順序': String(r.optionOrder || '').slice(0, 500),
       '是否正確': correct,
@@ -183,6 +232,8 @@ function saveItem(r) {
       '首次點選ms': r.rtFirst == null ? '' : Number(r.rtFirst),
       '圖片載入失敗': r.imgFailed ? 'Y' : ''
     });
+    cache.put(doneKey, '1', CACHE_SECONDS);
+    cache.put(countKey, String(count + 1), CACHE_SECONDS);
     return { ok: true };
   } finally {
     lock.releaseLock();
