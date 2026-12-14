@@ -244,6 +244,12 @@ function boot() {
     S.firstImageIdx = imageItems.length ? textItems.length : -1;
     if (S.config['問卷標題']) document.title = S.config['問卷標題'];
     if (!S.items.length) { showError('目前沒有題目。'); return; }
+    var pending = DEMO ? null : loadPending();
+    if (pending && (pending.needFinish || (pending.queue && pending.queue.length))) {
+      S.queue = (pending.queue || []).map(function (rec) { return { rec: rec, tries: 0 }; });
+      if (pending.needFinish) { S.pid = pending.pid; showFinishing(true); return; }
+      pump();   // 中途離開的人：先在背景補送舊答案，再照常開始
+    }
     showConsent();
   }).catch(function (e) { showError('無法載入問卷：' + (e && e.message ? e.message : e)); });
 }
@@ -481,36 +487,82 @@ function showItem() {
 
 /* ---------- 送出佇列（失敗自動重試） ---------- */
 
-function enqueue(rec) { S.queue.push({ rec: rec, tries: 0 }); pump(); }
+/* 未送出的答案同時存在瀏覽器裡：頁面被關掉或 IG 內建瀏覽器重新載入時，下次打開會自動補送。 */
+var STORE_KEY = 'memeSurveyPending';
+function persist() {
+  if (DEMO) return;
+  try {
+    if (!S.queue.length && !S.needFinish) { localStorage.removeItem(STORE_KEY); return; }
+    localStorage.setItem(STORE_KEY, JSON.stringify({
+      pid: S.pid, needFinish: !!S.needFinish, t: Date.now(),
+      queue: S.queue.map(function (j) { return j.rec; })
+    }));
+  } catch (e) { /* 無法使用 localStorage 時就只放在記憶體 */ }
+}
+function loadPending() {
+  try {
+    var d = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
+    if (!d || !d.pid || Date.now() - (d.t || 0) > 7 * 24 * 3600 * 1000) return null;
+    return d;
+  } catch (e) { return null; }
+}
+
+function enqueue(rec) { S.queue.push({ rec: rec, tries: 0 }); persist(); pump(); }
 
 function pump() {
   if (S.sending || !S.queue.length) { if (!S.queue.length && S.onDrained) { var f = S.onDrained; S.onDrained = null; f(); } return; }
   S.sending = true;
   var job = S.queue[0];
+  var token = S.sendToken = (S.sendToken || 0) + 1;
+  S.sendStarted = Date.now();
   apiPost('save', job.rec)
-    .then(function () { S.queue.shift(); S.sending = false; pump(); })
+    .then(function () {
+      if (token !== S.sendToken) return;
+      if (S.queue[0] === job) S.queue.shift();
+      S.sending = false; persist(); pump();
+    })
     .catch(function () {
+      if (token !== S.sendToken) return;
       job.tries++; S.sending = false;
-      var wait = Math.min(30000, 1000 * Math.pow(2, job.tries));
-      setTimeout(pump, wait);
+      var wait = Math.min(15000, 1000 * Math.pow(2, job.tries));
+      clearTimeout(S.retryTimer);
+      S.retryTimer = setTimeout(pump, wait);
     });
 }
 
+/* 立刻重送：使用者按按鈕、切回頁面、網路恢復時呼叫；卡住超過 35 秒的請求直接放棄改送新的。 */
+function kick() {
+  if (S.sending && Date.now() - (S.sendStarted || 0) > 35000) { S.sendToken++; S.sending = false; }
+  clearTimeout(S.retryTimer);
+  pump();
+}
+setInterval(kick, 10000);
+document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') kick(); });
+window.addEventListener('online', kick);
+
 /* ---------- 結束 ---------- */
 
-function showFinishing() {
+function showFinishing(resumed) {
   clear();
+  S.needFinish = true; persist();
   app.appendChild(el('div', { class: 'spinner' }));
-  app.appendChild(el('p', { class: 'center', text: '正在送出最後的答案，請不要關閉頁面…' }));
-  var slow = setTimeout(function () {
-    app.appendChild(el('p', { class: 'center muted', text: '網路好像有點慢，系統會自動重試。你的代碼是 ' + S.pid + '，如果等太久，請把代碼告訴研究者。' }));
-  }, 15000);
+  app.appendChild(el('p', { class: 'center', text: resumed ? '上次還有答案沒送出，正在補送，請不要關閉頁面…' : '正在送出最後的答案，請不要關閉頁面…' }));
+  var status = el('p', { class: 'center muted', text: '' });
+  app.appendChild(status);
+  var retry = el('button', { class: 'primary', text: '重新送出', type: 'button' });
+  retry.style.display = 'none';
+  retry.addEventListener('click', function () { kick(); retry.disabled = true; setTimeout(function () { retry.disabled = false; }, 3000); });
+  app.appendChild(el('p', { class: 'center' }, [retry]));
+  var tick = setInterval(function () {
+    status.textContent = '還有 ' + S.queue.length + ' 題正在送出。網路慢的話系統會自動重試；也可以按「重新送出」。你的代碼是 ' + S.pid + '。';
+    retry.style.display = '';
+  }, 8000);
   S.onDrained = function () {
     apiPost('finish', { pid: S.pid })
-      .then(function () { clearTimeout(slow); showEnd(); })
-      .catch(function () { clearTimeout(slow); showEnd(); });
+      .then(function () { done(); }, function () { done(); });
   };
-  pump();
+  function done() { clearInterval(tick); S.needFinish = false; persist(); showEnd(); }
+  kick();
 }
 
 function showEnd() {
