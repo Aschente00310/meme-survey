@@ -177,7 +177,7 @@ function demoSurvey(v) {
       askFamiliarity: !(it.attention && type !== 'none'), attention: !!it.attention };
   });
   return { ok: true, version: v, familiarity: ['沒看過', '看過但不懂', '看過也懂', '自己會用'], items: items, config: {
-    '問卷標題': '網路用語理解問卷（預覽）',
+    '問卷標題': '迷因用語理解問卷（預覽）',
     '內容提醒': '少數題目含有網路上的玩笑用語，可能包含輕微不雅的字眼。',
     '預估時間A': '10', '預估時間B': '15',
     '結束訊息': '感謝你的作答！（預覽模式沒有儲存任何資料）'
@@ -254,7 +254,7 @@ function showConsent() {
   var minutes = c['預估時間' + S.version] || '';
   function fill(t) { return String(t).replace(/\{時間\}/g, minutes).replace(/\{題數\}/g, String(S.items.length)); }
 
-  app.appendChild(el('h1', { text: c['問卷標題'] || '網路用語理解問卷' }));
+  app.appendChild(el('h1', { text: c['問卷標題'] || '迷因用語理解問卷' }));
   app.appendChild(el('p', { class: 'muted', text: '開始前，請先閱讀以下說明。' }));
 
   CONSENT_SECTIONS.forEach(function (sec) {
