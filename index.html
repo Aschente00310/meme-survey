@@ -49,6 +49,8 @@
   .check { display: flex; gap: 10px; align-items: flex-start; margin-top: 12px; }
   .consent-checks { margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--line); }
   .check input { margin-top: 6px; accent-color: var(--accent); }
+  .end-img { display: block; width: 100%; max-width: 480px; height: auto; margin: 18px auto 8px; border-radius: 12px; }
+  .end-wish { text-align: center; font-size: 1.25rem; font-weight: 700; margin: 6px 0 22px; }
   .code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 1.3rem; letter-spacing: .08em;
     background: var(--accent-soft); padding: 10px 14px; border-radius: 8px; display: inline-block; }
   .center { text-align: center; }
@@ -514,8 +516,10 @@ function showFinishing() {
 function showEnd() {
   S.finished = true;
   clear();
-  app.appendChild(el('h1', { text: '作答完成' }));
-  paragraphs(S.config['結束訊息'] || '感謝你的作答！').forEach(function (p) { app.appendChild(p); });
+  app.appendChild(el('h1', { class: 'center', text: '作答完成' }));
+  app.appendChild(el('img', { class: 'end-img', src: 'images/thanks.jpg', alt: '刺蝟圖：期末好運卡爾' }));
+  app.appendChild(el('p', { class: 'end-wish', text: '感謝填答，祝期末順利' }));
+  paragraphs(S.config['結束訊息'] || '感謝你的作答！').forEach(function (p) { p.className = 'center'; app.appendChild(p); });
   app.appendChild(el('p', { class: 'center' }, [el('span', { class: 'code', text: S.pid })]));
   app.appendChild(el('p', { class: 'muted center', text: '現在可以關閉這個頁面了。' }));
 }
