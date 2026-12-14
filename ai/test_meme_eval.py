@@ -1,0 +1,19 @@
+"""本機測試：用假模型跑完整個施測流程（不需要 GPU、不需要金鑰）。"""
+import os
+import tempfile
+
+import meme_eval as me
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+items = me.load_items(os.path.join(HERE, "..", "items", "題庫_公開版.csv"))
+tasks = me.build_tasks(items)
+assert len(items) == 50, len(items)
+assert me.parse_letter("答案：B", 5) == "B" and me.parse_letter("E", 4) == ""
+with tempfile.TemporaryDirectory() as d:
+    out = os.path.join(d, "r.csv")
+    me.run(me.FakeBackend("a"), tasks, out, progress=False)
+    me.run(me.FakeBackend("b", with_probs=False), tasks, out, progress=False)
+    assert me.done_keys(out, "a") == {t["key"] for t in tasks}
+    stats = me.summary(out)
+    assert all(s["err"] == 0 and s["unparsed"] == 0 for s in stats.values())
+print("ok：", len(tasks), "筆／模型")

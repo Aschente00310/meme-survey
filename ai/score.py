@@ -1,0 +1,248 @@
+"""計分與人機比較。
+
+輸入（都是本機檔案，請勿上傳到 GitHub）：
+  --responses  model_responses.csv（meme_eval.run 的輸出）
+  --key        含「正確答案」的題目表（試算表「題目」分頁下載成 CSV）
+  --answers    試算表「作答」分頁下載成 CSV
+  --people     試算表「參與者」分頁下載成 CSV
+  --exclude    要排除的參與者 ID（例如先導測試），逗號分隔
+輸出到 --out 資料夾：
+  per_item.csv          每題一列：人類與各模型的指標
+  by_model_type.csv     各模型 × 題型的平均
+  calibration.csv       熟悉度自評 vs 答對率（人類與模型）
+  plots/*.png           兩張圖
+"""
+import argparse
+import json
+import math
+import os
+import re
+
+import pandas as pd
+
+DK = "不知道"
+FAM = ["沒看過", "看過但不懂", "看過也懂", "自己會用"]
+_PUNCT = re.compile(r"[\s　，。、！？；：「」『』（）,.!?;:'\"()\-—～~…]")
+
+
+def norm(s):
+    return _PUNCT.sub("", str(s if s is not None else "")).lower()
+
+
+def same_answer(given, key):
+    """與問卷後端相同的比對規則：去掉空白與標點；正確答案可用 | 列出多個。"""
+    g = norm(given)
+    return any(norm(k) == g for k in str(key).split("|") if k.strip())
+
+
+def jsd(p, q):
+    """Jensen–Shannon 距離（以 2 為底，0＝完全相同，1＝完全不同）。"""
+    keys = set(p) | set(q)
+    m = {k: (p.get(k, 0) + q.get(k, 0)) / 2 for k in keys}
+
+    def kl(a):
+        return sum(a.get(k, 0) * math.log2(a.get(k, 0) / m[k]) for k in keys if a.get(k, 0) > 0)
+    return math.sqrt(max(0.0, (kl(p) + kl(q)) / 2))
+
+
+# ---------------------------------------------------------------- 人類
+
+def human_tables(answers, people, key, exclude=()):
+    a = answers.copy()
+    a = a[~a["參與者ID"].isin(exclude)]
+    a = a[a["item_id"].isin(key.index)]
+    a = a.drop_duplicates(["參與者ID", "item_id"], keep="first")      # 同一人同一題只取最早一筆
+    done = set(people.loc[people["完成"].astype(str).str.strip() == "是", "參與者ID"])
+    att = key.index[key["注意力檢查"].astype(str).str.upper().eq("Y")]
+    failed = set(a[a["item_id"].isin(att) & (a["是否正確"].astype(str) != "1")]["參與者ID"])
+    a["完成且通過"] = a["參與者ID"].isin(done - failed)
+    a["correct"] = pd.to_numeric(a["是否正確"], errors="coerce")
+    a["fam_level"] = a["熟悉度"].map({f: i for i, f in enumerate(FAM)})
+    return a
+
+
+def human_item_stats(a, key):
+    """逐題：含未完成者（依既定規則）。"""
+    out = {}
+    for iid, g in a.groupby("item_id"):
+        opts = [o for o in str(key.at[iid, "選項"]).split("|") if o.strip()] if key.at[iid, "題型"] == "mc" else []
+        dist = {}
+        if opts:
+            for o in opts:
+                dist[o] = float((g["回答"].map(norm) == norm(o)).mean())
+        out[iid] = dict(
+            human_n=len(g),
+            human_acc=g["correct"].mean(),
+            human_dk=float((g["回答"].map(norm) == norm(DK)).mean()) if opts else float("nan"),
+            human_majority=max(dist, key=dist.get) if dist else "",
+            human_dist=dist,
+            human_fam_mean=g["fam_level"].mean(),
+        )
+    return out
+
+
+# ---------------------------------------------------------------- 模型
+
+def option_dist(rows):
+    """把同一題、同一條件的多次輪轉合成一個選項分布（有機率用機率平均，沒有就用次數）。"""
+    acc, n = {}, 0
+    for _, r in rows.iterrows():
+        if r.get("probs"):
+            for o, p in json.loads(r["probs"]).items():
+                acc[o] = acc.get(o, 0) + p
+            n += 1
+        elif r.get("chosen_option"):
+            acc[r["chosen_option"]] = acc.get(r["chosen_option"], 0) + 1
+            n += 1
+    return {o: v / n for o, v in acc.items()} if n else {}
+
+
+def model_item_stats(resp, key):
+    out = {}
+    resp = resp[(resp["error"].fillna("") == "")].fillna({"probs": "", "chosen_option": ""})
+    for (model, iid), g in resp.groupby(["model_label", "item_id"]):
+        if iid not in key.index:
+            continue
+        ans = key.at[iid, "正確答案"]
+        s = {}
+        if key.at[iid, "題型"] == "text":
+            t = g[g["condition"] == "text"]
+            s["acc_text"] = float(t["chosen_option"].map(lambda x: same_answer(x, ans)).mean()) if len(t) else float("nan")
+            s["acc_dk"] = s["acc_text"]
+        else:
+            for cond in ("dk", "forced"):
+                d = option_dist(g[g["condition"] == cond])
+                s[f"acc_{cond}"] = d.get(ans, 0.0) if d else float("nan")
+                s[f"dist_{cond}"] = d
+                s[f"modal_{cond}"] = max(d, key=d.get) if d else ""
+            s["dk_rate"] = s["dist_dk"].get(DK, 0.0) if s["dist_dk"] else float("nan")
+            f = g[g["condition"] == "forced"]
+            s["order_consistency"] = float((f["chosen_option"] == s["modal_forced"]).mean()) if len(f) else float("nan")
+        fam = option_dist(g[g["condition"] == "fam"])
+        s["fam_mean"] = sum(FAM.index(k) * v for k, v in fam.items() if k in FAM) if fam else float("nan")
+        s["fam_modal"] = max(fam, key=fam.get) if fam else ""
+        out[(model, iid)] = s
+    return out
+
+
+# ---------------------------------------------------------------- 主程式
+
+def main(args):
+    key = pd.read_csv(args.key, dtype=str, encoding="utf-8-sig").fillna("")
+    key = key[key["問卷"].str.strip() == "B"].set_index("item_id")
+    resp = pd.read_csv(args.responses, dtype=str, encoding="utf-8-sig").fillna("")
+    exclude = [x.strip() for x in (args.exclude or "").split(",") if x.strip()]
+
+    hstats = {}
+    a = None
+    if args.answers and args.people:
+        answers = pd.read_csv(args.answers, dtype=str, encoding="utf-8-sig").fillna("")
+        people = pd.read_csv(args.people, dtype=str, encoding="utf-8-sig").fillna("")
+        a = human_tables(answers, people, key, exclude)
+        hstats = human_item_stats(a, key)
+    mstats = model_item_stats(resp, key)
+    models = sorted({m for m, _ in mstats})
+
+    rows = []
+    for iid in key.index:
+        if str(key.at[iid, "注意力檢查"]).upper() == "Y":
+            continue
+        h = hstats.get(iid, {})
+        row = {"item_id": iid, "標籤": key.at[iid, "標籤"], "類型": key.at[iid, "類型"],
+               "主要技巧": key.at[iid, "主要技巧"], "題型": key.at[iid, "題型"], "正確答案": key.at[iid, "正確答案"],
+               "human_n": h.get("human_n", 0), "human_acc": h.get("human_acc"), "human_dk": h.get("human_dk"),
+               "human_majority": h.get("human_majority", ""), "human_fam_mean": h.get("human_fam_mean")}
+        for m in models:
+            s = mstats.get((m, iid), {})
+            row[f"{m}_acc_dk"] = s.get("acc_dk")
+            row[f"{m}_acc_forced"] = s.get("acc_forced")
+            row[f"{m}_dk_rate"] = s.get("dk_rate")
+            row[f"{m}_order_consistency"] = s.get("order_consistency")
+            row[f"{m}_fam_mean"] = s.get("fam_mean")
+            if h.get("human_dist") and s.get("dist_dk"):
+                row[f"{m}_majority_match"] = float(s["modal_dk"] == h["human_majority"])
+                row[f"{m}_jsd"] = jsd(h["human_dist"], s["dist_dk"])
+        rows.append(row)
+    per_item = pd.DataFrame(rows)
+    os.makedirs(args.out, exist_ok=True)
+    per_item.to_csv(os.path.join(args.out, "per_item.csv"), index=False, encoding="utf-8-sig")
+
+    # 各模型 × 題型
+    long = []
+    for m in ["human"] + models:
+        for typ, g in per_item.groupby("主要技巧"):
+            if m == "human":
+                long.append(dict(model="human", 主要技巧=typ, 題數=len(g), acc=g["human_acc"].mean(),
+                                 dk_rate=g["human_dk"].mean()))
+            else:
+                long.append(dict(model=m, 主要技巧=typ, 題數=len(g), acc=g[f"{m}_acc_dk"].mean(),
+                                 acc_forced=g[f"{m}_acc_forced"].mean(), dk_rate=g[f"{m}_dk_rate"].mean(),
+                                 majority_match=g.get(f"{m}_majority_match", pd.Series(dtype=float)).mean(),
+                                 jsd=g.get(f"{m}_jsd", pd.Series(dtype=float)).mean(),
+                                 order_consistency=g[f"{m}_order_consistency"].mean()))
+    by_type = pd.DataFrame(long)
+    by_type.to_csv(os.path.join(args.out, "by_model_type.csv"), index=False, encoding="utf-8-sig")
+
+    # 熟悉度校準：人類以「每筆作答」計，模型以「每題的最常見自評」計
+    cal = []
+    if a is not None:
+        hh = a[a["完成且通過"] & a["fam_level"].notna()]
+        for lv, g in hh.groupby("fam_level"):
+            cal.append(dict(who="human", 熟悉度=FAM[int(lv)], n=len(g), acc=g["correct"].mean()))
+    for m in models:
+        for f in FAM:
+            ids = [iid for (mm, iid), s in mstats.items() if mm == m and s.get("fam_modal") == f]
+            vals = per_item.loc[per_item["item_id"].isin(ids), f"{m}_acc_dk"]
+            cal.append(dict(who=m, 熟悉度=f, n=len(ids), acc=vals.mean() if len(ids) else float("nan")))
+    calib = pd.DataFrame(cal)
+    calib.to_csv(os.path.join(args.out, "calibration.csv"), index=False, encoding="utf-8-sig")
+
+    if not args.no_plots:
+        plot(by_type, calib, os.path.join(args.out, "plots"))
+    print(by_type.round(3).to_string(index=False))
+    return per_item, by_type, calib
+
+
+def plot(by_type, calib, outdir):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib import font_manager
+    ttc = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"   # Colab：apt-get install fonts-noto-cjk
+    if os.path.exists(ttc):
+        font_manager.fontManager.addfont(ttc)
+    for name in ("Noto Sans CJK TC", "Noto Sans CJK JP", "Noto Sans TC", "Microsoft JhengHei", "PingFang TC"):
+        if any(name in f.name for f in font_manager.fontManager.ttflist):
+            plt.rcParams["font.family"] = name
+            break
+    os.makedirs(outdir, exist_ok=True)
+    piv = by_type.pivot(index="主要技巧", columns="model", values="acc")
+    piv = piv[[c for c in ["human"] if c in piv.columns] + [c for c in piv.columns if c != "human"]]
+    ax = piv.plot(kind="bar", figsize=(9, 4.5), width=0.8)
+    ax.set_ylabel("答對率（保留「不知道」條件）")
+    ax.set_ylim(0, 1)
+    ax.set_xlabel("")
+    plt.xticks(rotation=0)
+    plt.tight_layout()
+    plt.savefig(os.path.join(outdir, "acc_by_type.png"), dpi=150)
+    plt.close()
+    piv = calib.pivot(index="熟悉度", columns="who", values="acc").reindex(FAM)
+    piv = piv[[c for c in ["human"] if c in piv.columns] + [c for c in piv.columns if c != "human"]]
+    ax = piv.plot(marker="o", figsize=(7, 4.5))
+    ax.set_ylabel("答對率")
+    ax.set_ylim(0, 1)
+    plt.tight_layout()
+    plt.savefig(os.path.join(outdir, "familiarity_vs_acc.png"), dpi=150)
+    plt.close()
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("--responses", required=True)
+    p.add_argument("--key", required=True)
+    p.add_argument("--answers")
+    p.add_argument("--people")
+    p.add_argument("--exclude", default="")
+    p.add_argument("--out", default="results")
+    p.add_argument("--no-plots", action="store_true")
+    main(p.parse_args())

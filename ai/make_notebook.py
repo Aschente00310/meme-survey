@@ -1,0 +1,185 @@
+"""產生 ai_eval.ipynb（在本機執行：python make_notebook.py）。"""
+import json
+
+RAW = "https://raw.githubusercontent.com/Aschente00310/meme-survey/main/ai/"
+cells = []
+
+
+def md(s):
+    cells.append({"cell_type": "markdown", "metadata": {}, "source": s.strip("\n")})
+
+
+def code(s):
+    cells.append({"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [],
+                  "source": s.strip("\n")})
+
+
+md("""
+# 迷因用語理解問卷：AI 施測
+
+讓 5 個模型做和人類相同的 50 題，作答紀錄存到你的 Google 雲端硬碟。
+
+- 題目來自 GitHub 上的**公開版題庫**（不含正確答案），模型看不到答案。
+- API 金鑰放在左側欄「🔑 密鑰」，名稱分別是 `OPENAI_API_KEY`、`GEMINI_API_KEY`、`ANTHROPIC_API_KEY`。不要把金鑰貼進程式格。
+- 開源模型需要 GPU：上方選單「執行階段 → 變更執行階段類型 → T4 GPU」。
+- 每個模型跑完就存檔；中途斷線，重新執行同一格會從斷點接著跑。
+""")
+
+md("## 1. 準備")
+code(f"""
+!pip -q install -U transformers accelerate bitsandbytes openai google-genai anthropic
+!apt-get -qq install -y fonts-noto-cjk > /dev/null
+!wget -q -O meme_eval.py {RAW}meme_eval.py
+!wget -q -O score.py {RAW}score.py
+
+from google.colab import drive, userdata
+drive.mount('/content/drive')
+import os, gc, importlib
+import meme_eval as me
+importlib.reload(me)
+
+WORK = '/content/drive/MyDrive/meme_ai'          # 作答紀錄與分析結果放這裡（只有你看得到）
+os.makedirs(WORK, exist_ok=True)
+OUT = f'{{WORK}}/model_responses.csv'
+TRIAL = f'{{WORK}}/trial.csv'
+
+items = me.load_items()                           # 公開版題庫，問卷 B
+tasks = me.build_tasks(items)
+print('題數', len(items), '；每個模型要問', len(tasks), '次')
+print(me.make_messages(tasks[0])[1]['content'])
+""")
+
+code("""
+# 試跑用：前 2 題的各種條件（保留不知道、強迫選、熟悉度）＋第一題填空
+trial_tasks = [t for t in tasks if t['item']['item_id'] in {items[0]['item_id'], items[1]['item_id']}]
+trial_tasks += [t for t in tasks if t['condition'] == 'text'][:1]
+
+def trial(backend):
+    \"\"\"先跑少量題目，印出原始輸出，確認格式正常再全部跑。\"\"\"
+    if os.path.exists(TRIAL):
+        os.remove(TRIAL)
+    me.run(backend, trial_tasks, TRIAL, progress=False)
+    import pandas as pd
+    df = pd.read_csv(TRIAL)
+    display(df[['condition', 'item_id', 'rotation', 'raw_output', 'chosen_option', 'letter_mass', 'error']])
+
+def free(backend):
+    \"\"\"跑完開源模型後釋放 GPU 記憶體。\"\"\"
+    import torch
+    del backend.model
+    gc.collect(); torch.cuda.empty_cache()
+""")
+
+md("""
+## 2. 開源模型（需要 T4 GPU）
+
+`letter_mass` 是模型下一個字落在選項字母上的機率總和，正常應接近 1；如果很低（例如 0.3 以下），代表模型想說別的，先回報再繼續。
+""")
+code("""
+qwen = me.HFBackend('qwen2.5-3b', 'Qwen/Qwen2.5-3B-Instruct')
+trial(qwen)
+""")
+code("""
+me.run(qwen, tasks, OUT)      # 約 5–10 分鐘
+free(qwen)
+""")
+
+code("""
+# Breeze 2 代 3B（社群的純文字版本）。載入失敗就跳過這格，改跑下一格的 7B。
+breeze = me.HFBackend('breeze2-3b', 'PenutChen/Llama-Breeze2-3B-Instruct-Text')
+trial(breeze)
+""")
+code("""
+me.run(breeze, tasks, OUT)
+free(breeze)
+""")
+code("""
+# 備案：Breeze 7B（4 位元量化才放得進 T4）。上面成功就不用跑這兩格。
+# breeze = me.HFBackend('breeze-7b', 'MediaTek-Research/Breeze-7B-Instruct-v1_0', load_in_4bit=True)
+# trial(breeze)
+""")
+code("""
+# me.run(breeze, tasks, OUT)
+# free(breeze)
+""")
+
+md("""
+## 3. 商用模型（API）
+
+先執行「列出可用模型」那格，從清單挑出型號，填進 `MODEL` 再往下跑。施測當天的型號名稱會記錄在作答紀錄裡。
+
+- ChatGPT 用**一般型**（不是推理型），才讀得到選項機率。
+- Gemini 免費額度有每分鐘、每天的次數上限：程式預設每 4.5 秒問一次；被擋時會自動等待重試，當天用完就隔天再執行同一格，會接著跑。
+""")
+code("""
+from openai import OpenAI
+print(sorted(m.id for m in OpenAI(api_key=userdata.get('OPENAI_API_KEY')).models.list() if m.id.startswith('gpt')))
+""")
+code("""
+OPENAI_MODEL = ''     # ← 從上面清單填入一般型的型號
+gpt = me.OpenAIBackend(OPENAI_MODEL, userdata.get('OPENAI_API_KEY'), label='chatgpt')
+trial(gpt)
+""")
+code("""
+me.run(gpt, tasks, OUT)
+""")
+
+code("""
+from google import genai
+print(sorted(m.name for m in genai.Client(api_key=userdata.get('GEMINI_API_KEY')).models.list() if 'gemini' in m.name))
+""")
+code("""
+GEMINI_MODEL = ''     # ← 例如清單中的 Flash 型號（填 models/ 後面的部分）
+gem = me.GeminiBackend(GEMINI_MODEL, userdata.get('GEMINI_API_KEY'), label='gemini')
+# 若出現「thinking」相關錯誤，改成 me.GeminiBackend(..., thinking_budget=None)
+trial(gem)
+""")
+code("""
+me.run(gem, tasks, OUT)
+""")
+
+code("""
+import anthropic
+print(sorted(m.id for m in anthropic.Anthropic(api_key=userdata.get('ANTHROPIC_API_KEY')).models.list()))
+""")
+code("""
+CLAUDE_MODEL = ''     # ← 從上面清單填入
+cl = me.ClaudeBackend(CLAUDE_MODEL, userdata.get('ANTHROPIC_API_KEY'), label='claude')
+trial(cl)
+""")
+code("""
+me.run(cl, tasks, OUT)
+""")
+
+md("## 4. 檢查作答紀錄")
+code("""
+me.summary(OUT)
+""")
+
+md("""
+## 5. 計分與人機比較（人類資料收集截止後再跑）
+
+從試算表把「題目」「作答」「參與者」三個分頁各下載成 CSV（檔案 → 下載 → 逗號分隔值），放進雲端硬碟的 `meme_ai/data/`，檔名分別改成 `key.csv`、`answers.csv`、`people.csv`。這三個檔案只留在你的雲端硬碟。
+
+`EXCLUDE` 填要排除的參與者 ID（例如先導測試），用逗號分隔。
+""")
+code("""
+import argparse, score
+importlib.reload(score)
+EXCLUDE = ''
+D = f'{WORK}/data'
+per_item, by_type, calib = score.main(argparse.Namespace(
+    responses=OUT, key=f'{D}/key.csv', answers=f'{D}/answers.csv', people=f'{D}/people.csv',
+    exclude=EXCLUDE, out=f'{WORK}/results', no_plots=False))
+from IPython.display import Image
+display(Image(f'{WORK}/results/plots/acc_by_type.png'))
+display(Image(f'{WORK}/results/plots/familiarity_vs_acc.png'))
+""")
+
+nb = {"cells": cells, "metadata": {"accelerator": "GPU", "colab": {"provenance": [], "gpuType": "T4"},
+                                   "kernelspec": {"name": "python3", "display_name": "Python 3"},
+                                   "language_info": {"name": "python"}},
+      "nbformat": 4, "nbformat_minor": 0}
+with open("ai_eval.ipynb", "w", encoding="utf-8") as f:
+    json.dump(nb, f, ensure_ascii=False, indent=1)
+print("cells", len(cells))

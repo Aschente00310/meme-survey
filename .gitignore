@@ -1,0 +1,4 @@
+ai/data/
+ai/results/
+ai/*.csv
+__pycache__/
