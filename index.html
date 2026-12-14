@@ -518,8 +518,7 @@ function showEnd() {
   clear();
   app.appendChild(el('h1', { class: 'center', text: '作答完成' }));
   app.appendChild(el('img', { class: 'end-img', src: 'images/thanks.jpg', alt: '刺蝟圖：期末好運卡爾' }));
-  app.appendChild(el('p', { class: 'end-wish', text: '感謝填答，祝期末順利' }));
-  paragraphs(S.config['結束訊息'] || '感謝你的作答！').forEach(function (p) { p.className = 'center'; app.appendChild(p); });
+  paragraphs(S.config['結束訊息'] || '感謝你的作答，祝期末順利！').forEach(function (p) { p.className = 'center'; app.appendChild(p); });
   app.appendChild(el('p', { class: 'center' }, [el('span', { class: 'code', text: S.pid })]));
   app.appendChild(el('p', { class: 'muted center', text: '現在可以關閉這個頁面了。' }));
 }
