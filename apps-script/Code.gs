@@ -150,30 +150,26 @@ function resetServedCounts() {
   props.deleteProperty('served_B');
 }
 
-/** 開始作答：記錄參與者與基本資料。同一個代碼重送時不會重複寫入。 */
+/** 開始作答：記錄參與者與基本資料。同一個代碼重送時不會重複寫入。
+ *  （2026-12-14 晚：不再使用全域鎖。之前有一筆請求在 Google 端卡住 6 分鐘，
+ *    一直占著鎖，其他人全部寫不進去；appendRow 本身就是原子操作，不需要鎖。）*/
 function startSession(payload) {
   var cache = CacheService.getScriptCache();
-  var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try {
-    if (pidStarted_(payload.pid)) return { ok: true };
-    var row = {
-      '參與者ID': payload.pid,
-      '問卷版本': normalizeVersion_(payload.version),
-      '開始時間': new Date(),
-      '完成': '否',
-      '裝置': String(payload.ua || '').slice(0, 200)
-    };
-    var demo = payload.demographics || {};
-    DEMO_KEYS.forEach(function (k) {
-      if (demo.hasOwnProperty(k)) row[k] = String(demo[k]).slice(0, k === '暱稱' ? 20 : 200);
-    });
-    appendByHeaders_(getSheet_(SHEETS.PART, PART_HEADERS), row);
-    cache.put('started_' + payload.pid, '1', CACHE_SECONDS);
-    return { ok: true };
-  } finally {
-    lock.releaseLock();
-  }
+  if (pidStarted_(payload.pid)) return { ok: true };
+  var row = {
+    '參與者ID': payload.pid,
+    '問卷版本': normalizeVersion_(payload.version),
+    '開始時間': new Date(),
+    '完成': '否',
+    '裝置': String(payload.ua || '').slice(0, 200)
+  };
+  var demo = payload.demographics || {};
+  DEMO_KEYS.forEach(function (k) {
+    if (demo.hasOwnProperty(k)) row[k] = String(demo[k]).slice(0, k === '暱稱' ? 20 : 200);
+  });
+  appendByHeaders_(getSheet_(SHEETS.PART, PART_HEADERS), row);
+  cache.put('started_' + payload.pid, '1', CACHE_SECONDS);
+  return { ok: true };
 }
 
 /** 這個代碼是否已經開始作答（先查快取，查不到再查工作表）。 */
@@ -207,12 +203,15 @@ function saveItem(r) {
       correct = sameAnswer_(familiarity, item['正確答案']) ? 1 : 0;   // 只問熟悉度的注意力檢查
     }
   }
-  var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
+  // 不用全域鎖：先在快取標記「寫入中」，避免同一題同時寫兩次；
+  // 標記超過 60 秒還沒完成（那次請求卡住了），就允許重送的請求接手寫入。
+  var mark = cache.get(doneKey);
+  if (mark === '1') return { ok: true, ignored: true };
+  if (mark && Date.now() - Number(mark.slice(2)) < 60000) return { ok: false, error: 'busy' };
+  var count = Number(cache.get(countKey) || 0);
+  if (count >= readItems_().length + 5) return { ok: true, ignored: true };
+  cache.put(doneKey, 'p:' + Date.now(), CACHE_SECONDS);
   try {
-    if (cache.get(doneKey)) return { ok: true, ignored: true };
-    var count = Number(cache.get(countKey) || 0);
-    if (count >= readItems_().length + 5) return { ok: true, ignored: true };
     appendByHeaders_(getSheet_(SHEETS.RESP, RESP_HEADERS), {
       '時間': new Date(),
       '參與者ID': r.pid,
@@ -226,29 +225,24 @@ function saveItem(r) {
       '作答時間ms': Number(r.rt) || '',
       '首次點選ms': r.rtFirst == null ? '' : Number(r.rtFirst)
     });
-    cache.put(doneKey, '1', CACHE_SECONDS);
-    cache.put(countKey, String(count + 1), CACHE_SECONDS);
-    return { ok: true };
-  } finally {
-    lock.releaseLock();
+  } catch (e) {
+    cache.remove(doneKey);
+    throw e;
   }
+  cache.put(doneKey, '1', CACHE_SECONDS);
+  cache.put(countKey, String(count + 1), CACHE_SECONDS);
+  return { ok: true };
 }
 
 /** 作答結束：在參與者表填上結束時間。 */
 function finishSession(pid) {
   var sheet = getSheet_(SHEETS.PART, PART_HEADERS);
-  var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try {
-    var found = sheet.getRange('A:A').createTextFinder(String(pid)).matchEntireCell(true).findNext();
-    if (!found) return { ok: false };
-    var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
-    sheet.getRange(found.getRow(), headers.indexOf('結束時間') + 1).setValue(new Date());
-    sheet.getRange(found.getRow(), headers.indexOf('完成') + 1).setValue('是');
-    return { ok: true };
-  } finally {
-    lock.releaseLock();
-  }
+  var found = sheet.getRange('A:A').createTextFinder(String(pid)).matchEntireCell(true).findNext();
+  if (!found) return { ok: false };
+  var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  sheet.getRange(found.getRow(), headers.indexOf('結束時間') + 1).setValue(new Date());
+  sheet.getRange(found.getRow(), headers.indexOf('完成') + 1).setValue('是');
+  return { ok: true };
 }
 
 /* ---------- 第一次使用：建立工作表 ---------- */
