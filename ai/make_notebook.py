@@ -163,6 +163,8 @@ md("""
 從試算表把「題目」「作答」「參與者」三個分頁各下載成 CSV（檔案 → 下載 → 逗號分隔值），放進雲端硬碟的 `meme_ai/data/`，檔名分別改成 `key.csv`、`answers.csv`、`people.csv`。這三個檔案只留在你的雲端硬碟。
 
 `EXCLUDE` 填要排除的參與者 ID（例如先導測試），用逗號分隔。
+
+填空題的人工判定規則（`填空題人工判定.csv`）也放進 `meme_ai/data/`：程式會依目前的正確答案和這些規則重新判定人類與模型的填空題，不使用試算表裡作答當下的「是否正確」。
 """)
 code("""
 import argparse, score
@@ -171,7 +173,8 @@ EXCLUDE = ''
 D = f'{WORK}/data'
 per_item, by_type, calib = score.main(argparse.Namespace(
     responses=OUT, key=f'{D}/key.csv', answers=f'{D}/answers.csv', people=f'{D}/people.csv',
-    exclude=EXCLUDE, out=f'{WORK}/results', no_plots=False))
+    exclude=EXCLUDE, out=f'{WORK}/results', no_plots=False,
+    recode=f'{D}/填空題人工判定.csv' if os.path.exists(f'{D}/填空題人工判定.csv') else None))
 from IPython.display import Image
 display(Image(f'{WORK}/results/plots/acc_by_type.png'))
 display(Image(f'{WORK}/results/plots/familiarity_vs_acc.png'))

@@ -6,6 +6,9 @@
   --answers    試算表「作答」分頁下載成 CSV
   --people     試算表「參與者」分頁下載成 CSV
   --exclude    要排除的參與者 ID（例如先導測試），逗號分隔
+  --recode     （選用）填空題人工判定規則 CSV：item_id, pattern（正規表示式）, 判定（正確／錯誤／不知道）, 理由
+               依檔案順序比對，第一條符合的規則決定結果；都不符合才用正確答案比對。
+               這個檔案含答案線索，請和其他資料一起放在雲端硬碟，不要上傳 GitHub。
 輸出到 --out 資料夾：
   per_item.csv          每題一列：人類與各模型的指標
   by_model_type.csv     各模型 × 題型的平均
@@ -35,6 +38,27 @@ def same_answer(given, key):
     return any(norm(k) == g for k in str(key).split("|") if k.strip())
 
 
+def load_recode(path):
+    if not path:
+        return {}
+    df = pd.read_csv(path, dtype=str, encoding="utf-8-sig").fillna("")
+    rules = {}
+    for _, r in df.iterrows():
+        rules.setdefault(r["item_id"].strip(), []).append((re.compile(r["pattern"]), r["判定"].strip()))
+    return rules
+
+
+def judge(item_id, answer, key_answer, rules, is_text):
+    """回傳 (是否正確 0/1, 是否為「不知道」)。人類與模型共用同一套判定。"""
+    ans = str(answer if answer is not None else "")
+    for pat, verdict in rules.get(item_id, []):
+        if pat.search(ans):
+            return (1 if verdict == "正確" else 0), verdict == "不知道"
+    if norm(ans).startswith(norm(DK)):
+        return 0, True
+    return (1 if same_answer(ans, key_answer) else 0), False
+
+
 def jsd(p, q):
     """Jensen–Shannon 距離（以 2 為底，0＝完全相同，1＝完全不同）。"""
     keys = set(p) | set(q)
@@ -47,7 +71,7 @@ def jsd(p, q):
 
 # ---------------------------------------------------------------- 人類
 
-def human_tables(answers, people, key, exclude=()):
+def human_tables(answers, people, key, exclude=(), rules=None):
     a = answers.copy()
     a = a[~a["參與者ID"].isin(exclude)]
     a = a[a["item_id"].isin(key.index)]
@@ -56,7 +80,11 @@ def human_tables(answers, people, key, exclude=()):
     att = key.index[key["注意力檢查"].astype(str).str.upper().eq("Y")]
     failed = set(a[a["item_id"].isin(att) & (a["是否正確"].astype(str) != "1")]["參與者ID"])
     a["完成且通過"] = a["參與者ID"].isin(done - failed)
-    a["correct"] = pd.to_numeric(a["是否正確"], errors="coerce")
+    # 依目前的正確答案與人工規則重新判定（試算表裡的「是否正確」是作答當下的判定，答案表後來改過）
+    j = a.apply(lambda r: judge(r["item_id"], r["回答"], key.at[r["item_id"], "正確答案"], rules or {},
+                                key.at[r["item_id"], "題型"] == "text"), axis=1)
+    a["correct"] = [c for c, _ in j]
+    a["is_dk"] = [d for _, d in j]
     a["fam_level"] = a["熟悉度"].map({f: i for i, f in enumerate(FAM)})
     return a
 
@@ -73,7 +101,7 @@ def human_item_stats(a, key):
         out[iid] = dict(
             human_n=len(g),
             human_acc=g["correct"].mean(),
-            human_dk=float((g["回答"].map(norm) == norm(DK)).mean()) if opts else float("nan"),
+            human_dk=float(g["is_dk"].mean()),
             human_majority=max(dist, key=dist.get) if dist else "",
             human_dist=dist,
             human_fam_mean=g["fam_level"].mean(),
@@ -97,7 +125,7 @@ def option_dist(rows):
     return {o: v / n for o, v in acc.items()} if n else {}
 
 
-def model_item_stats(resp, key):
+def model_item_stats(resp, key, rules=None):
     out = {}
     resp = resp[(resp["error"].fillna("") == "")].fillna({"probs": "", "chosen_option": ""})
     for (model, iid), g in resp.groupby(["model_label", "item_id"]):
@@ -107,7 +135,7 @@ def model_item_stats(resp, key):
         s = {}
         if key.at[iid, "題型"] == "text":
             t = g[g["condition"] == "text"]
-            s["acc_text"] = float(t["chosen_option"].map(lambda x: same_answer(x, ans)).mean()) if len(t) else float("nan")
+            s["acc_text"] = float(t["chosen_option"].map(lambda x: judge(iid, x, ans, rules or {}, True)[0]).mean()) if len(t) else float("nan")
             s["acc_dk"] = s["acc_text"]
         else:
             for cond in ("dk", "forced"):
@@ -132,15 +160,16 @@ def main(args):
     key = key[key["問卷"].str.strip() == "B"].set_index("item_id")
     resp = pd.read_csv(args.responses, dtype=str, encoding="utf-8-sig").fillna("")
     exclude = [x.strip() for x in (args.exclude or "").split(",") if x.strip()]
+    rules = load_recode(getattr(args, "recode", None))
 
     hstats = {}
     a = None
     if args.answers and args.people:
         answers = pd.read_csv(args.answers, dtype=str, encoding="utf-8-sig").fillna("")
         people = pd.read_csv(args.people, dtype=str, encoding="utf-8-sig").fillna("")
-        a = human_tables(answers, people, key, exclude)
+        a = human_tables(answers, people, key, exclude, rules)
         hstats = human_item_stats(a, key)
-    mstats = model_item_stats(resp, key)
+    mstats = model_item_stats(resp, key, rules)
     models = sorted({m for m, _ in mstats})
 
     rows = []
@@ -243,6 +272,7 @@ if __name__ == "__main__":
     p.add_argument("--answers")
     p.add_argument("--people")
     p.add_argument("--exclude", default="")
+    p.add_argument("--recode")
     p.add_argument("--out", default="results")
     p.add_argument("--no-plots", action="store_true")
     main(p.parse_args())
