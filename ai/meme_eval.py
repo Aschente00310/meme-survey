@@ -3,6 +3,10 @@
 只讀「公開版題庫」（不含正確答案）。計分在 score.py 另外做。
 API 金鑰一律由使用者在 Colab「密鑰」欄自己輸入，本檔不讀檔、不存、不印出金鑰。
 
+防止模型上網：所有 API 請求都不帶任何工具（沒有網路搜尋、沒有 grounding）；
+名稱含 search 的型號直接拒絕；若回應仍出現工具呼叫、網頁引用或搜尋 grounding，
+該筆作答記為 SearchDetected 錯誤、不重試、不計分。開源模型在 Colab 本機推論，沒有連網能力。
+
 用法（Colab）見 ai_eval.ipynb；本機測試：python test_meme_eval.py
 """
 import csv
@@ -128,6 +132,18 @@ def parse_letter(text, n_options):
 
 # ---------------------------------------------------------------- 模型後端
 
+class SearchDetected(RuntimeError):
+    """回應顯示模型用了搜尋或其他工具：這筆作答作廢，不重試。"""
+
+
+def _check_model_id(model_id):
+    """擋掉內建網路搜尋的型號（例如 OpenAI 名稱含 search 的型號）。"""
+    if not model_id:
+        raise ValueError("請填入模型代碼。")
+    if "search" in model_id.lower():
+        raise ValueError(f"{model_id} 是內建網路搜尋的型號，請改用一般型號。")
+
+
 class Backend:
     """所有後端共同介面。label：寫進紀錄的名字；model_id：實際模型代碼。"""
     label = "base"
@@ -217,6 +233,7 @@ class OpenAIBackend(Backend):
 
     def __init__(self, model_id, api_key, label="chatgpt"):
         from openai import OpenAI
+        _check_model_id(model_id)
         self.client = OpenAI(api_key=api_key)
         self.label, self.model_id = label, model_id
 
@@ -225,6 +242,7 @@ class OpenAIBackend(Backend):
             model=self.model_id, messages=messages, temperature=0,
             max_completion_tokens=1, logprobs=True, top_logprobs=20)
         ch = r.choices[0]
+        self._guard(ch)
         raw = ch.message.content or ""
         probs, mass = None, None
         lp = getattr(ch, "logprobs", None)
@@ -242,7 +260,14 @@ class OpenAIBackend(Backend):
     def generate(self, messages, max_tokens=40):
         r = self.client.chat.completions.create(
             model=self.model_id, messages=messages, temperature=0, max_completion_tokens=max_tokens)
+        self._guard(r.choices[0])
         return (r.choices[0].message.content or "").strip()
+
+    @staticmethod
+    def _guard(ch):
+        """請求沒有帶任何工具；若回應仍出現工具呼叫或網頁引用，視為搜尋過。"""
+        if getattr(ch.message, "tool_calls", None) or getattr(ch.message, "annotations", None):
+            raise SearchDetected("回應含工具呼叫或網頁引用")
 
 
 class GeminiBackend(Backend):
@@ -252,6 +277,7 @@ class GeminiBackend(Backend):
     def __init__(self, model_id, api_key, label="gemini", thinking_budget=0):
         from google import genai
         from google.genai import types
+        _check_model_id(model_id)
         self.client, self.types = genai.Client(api_key=api_key), types
         self.label, self.model_id, self.thinking_budget = label, model_id, thinking_budget
 
@@ -263,6 +289,10 @@ class GeminiBackend(Backend):
             kw["thinking_config"] = self.types.ThinkingConfig(thinking_budget=self.thinking_budget)
         r = self.client.models.generate_content(
             model=self.model_id, contents=user, config=self.types.GenerateContentConfig(**kw))
+        for cand in (r.candidates or []):       # 沒開 Google 搜尋工具時不應有 grounding 資料
+            gm = getattr(cand, "grounding_metadata", None)
+            if gm and (getattr(gm, "web_search_queries", None) or getattr(gm, "grounding_chunks", None)):
+                raise SearchDetected("回應含 Google 搜尋 grounding")
         return (r.text or "").strip()
 
     def choose(self, messages, n_options):
@@ -278,6 +308,7 @@ class ClaudeBackend(Backend):
 
     def __init__(self, model_id, api_key, label="claude"):
         import anthropic
+        _check_model_id(model_id)
         self.client = anthropic.Anthropic(api_key=api_key)
         self.label, self.model_id = label, model_id
 
@@ -286,6 +317,8 @@ class ClaudeBackend(Backend):
         msgs = [m for m in messages if m["role"] != "system"]
         r = self.client.messages.create(model=self.model_id, system=sys_msg, messages=msgs,
                                         max_tokens=max_tokens, temperature=0)
+        if any(getattr(b, "type", "") not in ("text", "thinking") for b in r.content):
+            raise SearchDetected("回應含工具或搜尋區塊")
         return "".join(b.text for b in r.content if getattr(b, "type", "") == "text").strip()
 
     def choose(self, messages, n_options):
@@ -333,6 +366,9 @@ def run(backend, tasks, out_path, max_retries=5, progress=True):
                     else:
                         res = backend.choose(msgs, n)
                     err = ""
+                    break
+                except SearchDetected as e:                  # 用了搜尋：作廢、不重試
+                    err = f"SearchDetected: {e}"
                     break
                 except Exception as e:                       # 網路錯誤、次數上限等：等一下再試
                     err = f"{type(e).__name__}: {str(e)[:200]}"
