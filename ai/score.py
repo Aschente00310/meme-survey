@@ -13,6 +13,7 @@
   per_item.csv          每題一列：人類與各模型的指標
   by_model_type.csv     各模型 × 題型的平均
   calibration.csv       熟悉度自評 vs 答對率（人類與模型）
+  agreement.csv         依人類共識程度（共識／有爭議／反轉）分組，各模型對設定答案與對人類多數的符合率
   plots/*.png           兩張圖
 """
 import argparse
@@ -86,7 +87,19 @@ def human_tables(answers, people, key, exclude=(), rules=None):
     a["correct"] = [c for c, _ in j]
     a["is_dk"] = [d for _, d in j]
     a["fam_level"] = a["熟悉度"].map({f: i for i, f in enumerate(FAM)})
-    return a
+    # 選擇題的答案若不在目前的選項裡（選項改版前作答），排除
+    def stale(r):
+        if key.at[r["item_id"], "題型"] != "mc":
+            return False
+        opts = [norm(o) for o in str(key.at[r["item_id"], "選項"]).split("|")]
+        return norm(r["回答"]) not in opts
+    a["stale"] = a.apply(stale, axis=1)
+    if a["stale"].any():
+        print("排除選項改版前的作答：", a.loc[a["stale"], "item_id"].value_counts().to_dict())
+    return a[~a["stale"]]
+
+
+CONTESTED = 0.85   # 有作答者中選設定答案的比例低於此值 →「有爭議」（描述用門檻，可調）
 
 
 def human_item_stats(a, key):
@@ -98,11 +111,29 @@ def human_item_stats(a, key):
         if opts:
             for o in opts:
                 dist[o] = float((g["回答"].map(norm) == norm(o)).mean())
+        # 人類主流解讀：只看有作答（非「不知道」）的人
+        sub = {o: v for o, v in dist.items() if norm(o) != norm(DK)}
+        tot = sum(sub.values())
+        sub = {o: v / tot for o, v in sub.items()} if tot else {}
+        major = max(sub, key=sub.get) if sub else ""
+        keyans = key.at[iid, "正確答案"]
+        key_share = sum(v for o, v in sub.items() if same_answer(o, keyans)) if sub else float("nan")
+        if not sub:
+            agree = ""
+        elif not same_answer(major, keyans):
+            agree = "反轉"            # 多數人選的不是設定答案
+        elif key_share < CONTESTED:
+            agree = "有爭議"          # 設定答案仍是多數，但有穩定的少數另解
+        else:
+            agree = "共識"
         out[iid] = dict(
             human_n=len(g),
             human_acc=g["correct"].mean(),
             human_dk=float(g["is_dk"].mean()),
-            human_majority=max(dist, key=dist.get) if dist else "",
+            human_majority=major,
+            human_major_share=sub.get(major, float("nan")) if sub else float("nan"),
+            human_key_share=key_share,
+            human_agreement=agree,
             human_dist=dist,
             human_fam_mean=g["fam_level"].mean(),
         )
@@ -180,7 +211,9 @@ def main(args):
         row = {"item_id": iid, "標籤": key.at[iid, "標籤"], "類型": key.at[iid, "類型"],
                "主要技巧": key.at[iid, "主要技巧"], "題型": key.at[iid, "題型"], "正確答案": key.at[iid, "正確答案"],
                "human_n": h.get("human_n", 0), "human_acc": h.get("human_acc"), "human_dk": h.get("human_dk"),
-               "human_majority": h.get("human_majority", ""), "human_fam_mean": h.get("human_fam_mean")}
+               "human_majority": h.get("human_majority", ""), "human_major_share": h.get("human_major_share"),
+               "human_key_share": h.get("human_key_share"), "human_agreement": h.get("human_agreement", ""),
+               "human_fam_mean": h.get("human_fam_mean")}
         for m in models:
             s = mstats.get((m, iid), {})
             row[f"{m}_acc_dk"] = s.get("acc_dk")
@@ -188,8 +221,11 @@ def main(args):
             row[f"{m}_dk_rate"] = s.get("dk_rate")
             row[f"{m}_order_consistency"] = s.get("order_consistency")
             row[f"{m}_fam_mean"] = s.get("fam_mean")
+            if h.get("human_majority") and s.get("dist_forced"):
+                # 對「人類主流解讀」：強迫選擇時給人類多數答案的機率，與最常選的是否相同
+                row[f"{m}_acc_majority"] = s["dist_forced"].get(h["human_majority"], 0.0)
+                row[f"{m}_majority_match"] = float(s["modal_forced"] == h["human_majority"])
             if h.get("human_dist") and s.get("dist_dk"):
-                row[f"{m}_majority_match"] = float(s["modal_dk"] == h["human_majority"])
                 row[f"{m}_jsd"] = jsd(h["human_dist"], s["dist_dk"])
         rows.append(row)
     per_item = pd.DataFrame(rows)
@@ -206,11 +242,30 @@ def main(args):
             else:
                 long.append(dict(model=m, 主要技巧=typ, 題數=len(g), acc=g[f"{m}_acc_dk"].mean(),
                                  acc_forced=g[f"{m}_acc_forced"].mean(), dk_rate=g[f"{m}_dk_rate"].mean(),
+                                 acc_majority=g.get(f"{m}_acc_majority", pd.Series(dtype=float)).mean(),
                                  majority_match=g.get(f"{m}_majority_match", pd.Series(dtype=float)).mean(),
                                  jsd=g.get(f"{m}_jsd", pd.Series(dtype=float)).mean(),
                                  order_consistency=g[f"{m}_order_consistency"].mean()))
     by_type = pd.DataFrame(long)
     by_type.to_csv(os.path.join(args.out, "by_model_type.csv"), index=False, encoding="utf-8-sig")
+
+    # 設定答案 vs 人類主流解讀：依人類共識程度分組
+    agree_rows = []
+    mc = per_item[per_item["題型"] == "mc"]
+    for cat, g in mc.groupby("human_agreement"):
+        r = dict(human_agreement=cat, 題數=len(g), 題目="、".join(g["標籤"]),
+                 human_key_share=g["human_key_share"].mean())
+        for m in models:
+            r[f"{m}_acc_key"] = g[f"{m}_acc_forced"].mean()
+            r[f"{m}_acc_majority"] = g.get(f"{m}_acc_majority", pd.Series(dtype=float)).mean()
+        agree_rows.append(r)
+    agreement = pd.DataFrame(agree_rows)
+    agreement.to_csv(os.path.join(args.out, "agreement.csv"), index=False, encoding="utf-8-sig")
+    flagged = mc[mc["human_agreement"].isin(["反轉", "有爭議"])]
+    if len(flagged):
+        print("設定答案與人類主流不一致或有爭議的題目：")
+        print(flagged[["item_id", "標籤", "human_agreement", "human_key_share", "human_majority",
+                       "human_major_share"]].round(2).to_string(index=False))
 
     # 熟悉度校準：人類以「每筆作答」計，模型以「每題的最常見自評」計
     cal = []
