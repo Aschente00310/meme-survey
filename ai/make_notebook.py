@@ -17,10 +17,10 @@ def code(s):
 md("""
 # 迷因用語理解問卷：AI 施測
 
-讓 5 個模型做和人類相同的 50 題，作答紀錄存到你的 Google 雲端硬碟。
+讓開源模型做和人類相同的 50 題，作答紀錄存到你的 Google 雲端硬碟。全程免費：只用 Colab 免費 T4，不需要任何付費 API。
 
 - 題目來自 GitHub 上的**公開版題庫**（不含正確答案），模型看不到答案。
-- API 金鑰放在左側欄「🔑 密鑰」，名稱分別是 `OPENAI_API_KEY`、`GEMINI_API_KEY`、`ANTHROPIC_API_KEY`。不要把金鑰貼進程式格。
+- 不需要 API 金鑰。只有選用的 TAIDE 需要 Hugging Face 讀取權杖（見第 2b 段），一樣自己貼進左側欄「🔑 密鑰」，不要貼進程式格。
 - 開源模型需要 GPU：上方選單「執行階段 → 變更執行階段類型 → T4 GPU」。
 - 每個模型跑完就存檔；中途斷線，重新執行同一格會從斷點接著跑。
 """)
@@ -104,7 +104,36 @@ code("""
 """)
 
 md("""
-## 3. 商用模型（API）
+## 2b. 加測的開源模型（選用，建議至少跑一個）
+
+只用兩個 3B 模型，比較面太窄。下面兩個都能在免費 T4 上以 4 位元量化執行（各約 15–25 分鐘），而且剛好形成對照：
+
+- **Qwen2.5-7B**：和上面的 Qwen 3B 同一家、只差大小，看「模型變大」有沒有幫助。
+- **TAIDE 8B**：以臺灣正體中文資料續訓的模型，和 Breeze 一起代表「臺灣語料」，對照以中國語料為主的 Qwen；可搭配迷因源頭分組看。
+
+TAIDE 需要先在 Hugging Face 網站登入、到模型頁面同意授權條款，再到 Hugging Face 設定頁建立一把「讀取」權杖，自己貼進 Colab 左側「🔑 密鑰」，名稱填 `HF_TOKEN` 並開啟筆記本存取權（Colab 會自動使用）。
+""")
+code("""
+qwen7 = me.HFBackend('qwen2.5-7b', 'Qwen/Qwen2.5-7B-Instruct', load_in_4bit=True)
+trial(qwen7)
+""")
+code("""
+me.run(qwen7, tasks, OUT)
+free(qwen7)
+""")
+code("""
+taide = me.HFBackend('taide-8b', 'taide/Llama-3.1-TAIDE-LX-8B-Chat', load_in_4bit=True)
+trial(taide)
+""")
+code("""
+me.run(taide, tasks, OUT)
+free(taide)
+""")
+
+md("""
+## 3. 商用模型（API，本次不跑）
+
+**這次作業只用開源模型，整段跳過，直接到第 4 段。** 程式保留，日後若要加測商用模型再用；計分會自動只比較有作答紀錄的模型。
 
 先執行「列出可用模型」那格，從清單挑出型號，填進 `MODEL` 再往下跑。施測當天的型號名稱會記錄在作答紀錄裡。
 
