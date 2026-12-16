@@ -164,20 +164,31 @@ md("""
 
 `EXCLUDE` 填要排除的參與者 ID（例如先導測試），用逗號分隔。
 
-填空題的人工判定規則（`填空題人工判定.csv`）也放進 `meme_ai/data/`：程式會依目前的正確答案和這些規則重新判定人類與模型的填空題，不使用試算表裡作答當下的「是否正確」。
+填空題的人工判定規則（`填空題人工判定.csv`）與迷因源頭標註（`迷因源頭.csv`）也放進 `meme_ai/data/`：程式會依目前的正確答案和這些規則重新判定人類與模型的填空題，不使用試算表裡作答當下的「是否正確」。
 """)
 code("""
 import argparse, score
 importlib.reload(score)
 EXCLUDE = ''
 D = f'{WORK}/data'
-per_item, by_type, calib = score.main(argparse.Namespace(
+opt = lambda name: f'{D}/{name}' if os.path.exists(f'{D}/{name}') else None
+per_item, by_type, calib, familiarity, error_cases = score.main(argparse.Namespace(
     responses=OUT, key=f'{D}/key.csv', answers=f'{D}/answers.csv', people=f'{D}/people.csv',
-    exclude=EXCLUDE, out=f'{WORK}/results', no_plots=False,
-    recode=f'{D}/填空題人工判定.csv' if os.path.exists(f'{D}/填空題人工判定.csv') else None))
+    exclude=EXCLUDE, out=f'{WORK}/results', no_plots=False, top=10,
+    recode=opt('填空題人工判定.csv'), sources=opt('迷因源頭.csv')))
 from IPython.display import Image
 display(Image(f'{WORK}/results/plots/acc_by_type.png'))
 display(Image(f'{WORK}/results/plots/familiarity_vs_acc.png'))
+""")
+
+md("""
+## 6. 質性錯誤分析清單
+
+`error_cases.csv` 依「有幾個模型跟人類多數選得不同」與「平均落差」排序。最前面的題目是錯誤分析的首選：在最後兩欄填上錯誤層次與說明（可在雲端硬碟用試算表開啟編輯）。
+""")
+code("""
+display(error_cases.head(10))
+display(familiarity)
 """)
 
 nb = {"cells": cells, "metadata": {"accelerator": "GPU", "colab": {"provenance": [], "gpuType": "T4"},

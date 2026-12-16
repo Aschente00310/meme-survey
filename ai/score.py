@@ -6,13 +6,17 @@
   --answers    試算表「作答」分頁下載成 CSV
   --people     試算表「參與者」分頁下載成 CSV
   --exclude    要排除的參與者 ID（例如先導測試），逗號分隔
+  --sources    （選用）迷因源頭標註 CSV：item_id, 源頭（其他欄位會被忽略）
   --recode     （選用）填空題人工判定規則 CSV：item_id, pattern（正規表示式）, 判定（正確／錯誤／不知道）, 理由
                依檔案順序比對，第一條符合的規則決定結果；都不符合才用正確答案比對。
                這個檔案含答案線索，請和其他資料一起放在雲端硬碟，不要上傳 GitHub。
 輸出到 --out 資料夾：
   per_item.csv          每題一列：人類與各模型的指標
   by_model_type.csv     各模型 × 題型的平均
-  calibration.csv       熟悉度自評 vs 答對率（人類與模型）
+  calibration.csv       熟悉度自評各級的答對率（人類與模型）
+  familiarity.csv       熟悉度自評 × 正確率交叉：自評懂／不懂各自的答對率、過度自信率、跨題相關
+  error_cases.csv       人機落差排序（全部題目，最前面的是落差最大者），附空白欄位供質性錯誤分析
+  by_model_source.csv   （有 --sources 時）各模型 × 迷因源頭的平均
   agreement.csv         依人類共識程度（共識／有爭議／反轉）分組，各模型對設定答案與對人類多數的符合率
   plots/*.png           兩張圖
 """
@@ -136,6 +140,8 @@ def human_item_stats(a, key):
             human_agreement=agree,
             human_dist=dist,
             human_fam_mean=g["fam_level"].mean(),
+            human_know=float((g["fam_level"] >= 2).mean()) if g["fam_level"].notna().any() else float("nan"),
+            human_answers=g["回答"].map(lambda x: str(x).strip()).value_counts().head(5).to_dict(),
         )
     return out
 
@@ -168,6 +174,7 @@ def model_item_stats(resp, key, rules=None):
             t = g[g["condition"] == "text"]
             s["acc_text"] = float(t["chosen_option"].map(lambda x: judge(iid, x, ans, rules or {}, True)[0]).mean()) if len(t) else float("nan")
             s["acc_dk"] = s["acc_text"]
+            s["text_answer"] = t["chosen_option"].iloc[0] if len(t) else ""
         else:
             for cond in ("dk", "forced"):
                 d = option_dist(g[g["condition"] == cond])
@@ -180,6 +187,7 @@ def model_item_stats(resp, key, rules=None):
         fam = option_dist(g[g["condition"] == "fam"])
         s["fam_mean"] = sum(FAM.index(k) * v for k, v in fam.items() if k in FAM) if fam else float("nan")
         s["fam_modal"] = max(fam, key=fam.get) if fam else ""
+        s["fam_know"] = (fam.get("看過也懂", 0) + fam.get("自己會用", 0)) if fam else float("nan")
         out[(model, iid)] = s
     return out
 
@@ -192,6 +200,10 @@ def main(args):
     resp = pd.read_csv(args.responses, dtype=str, encoding="utf-8-sig").fillna("")
     exclude = [x.strip() for x in (args.exclude or "").split(",") if x.strip()]
     rules = load_recode(getattr(args, "recode", None))
+    sources = {}
+    if getattr(args, "sources", None):
+        sdf = pd.read_csv(args.sources, dtype=str, encoding="utf-8-sig").fillna("")
+        sources = dict(zip(sdf["item_id"].str.strip(), sdf["源頭"].str.strip()))
 
     hstats = {}
     a = None
@@ -213,7 +225,8 @@ def main(args):
                "human_n": h.get("human_n", 0), "human_acc": h.get("human_acc"), "human_dk": h.get("human_dk"),
                "human_majority": h.get("human_majority", ""), "human_major_share": h.get("human_major_share"),
                "human_key_share": h.get("human_key_share"), "human_agreement": h.get("human_agreement", ""),
-               "human_fam_mean": h.get("human_fam_mean")}
+               "human_fam_mean": h.get("human_fam_mean"), "human_know": h.get("human_know"),
+               "源頭": sources.get(iid, "")}
         for m in models:
             s = mstats.get((m, iid), {})
             row[f"{m}_acc_dk"] = s.get("acc_dk")
@@ -221,6 +234,9 @@ def main(args):
             row[f"{m}_dk_rate"] = s.get("dk_rate")
             row[f"{m}_order_consistency"] = s.get("order_consistency")
             row[f"{m}_fam_mean"] = s.get("fam_mean")
+            row[f"{m}_fam_know"] = s.get("fam_know")
+            row[f"{m}_choice"] = s.get("modal_forced") or s.get("text_answer", "")
+            row[f"{m}_choice_p"] = (s.get("dist_forced") or {}).get(s.get("modal_forced"), float("nan")) if s.get("modal_forced") else float("nan")
             if h.get("human_majority") and s.get("dist_forced"):
                 # 對「人類主流解讀」：強迫選擇時給人類多數答案的機率，與最常選的是否相同
                 row[f"{m}_acc_majority"] = s["dist_forced"].get(h["human_majority"], 0.0)
@@ -232,7 +248,23 @@ def main(args):
     os.makedirs(args.out, exist_ok=True)
     per_item.to_csv(os.path.join(args.out, "per_item.csv"), index=False, encoding="utf-8-sig")
 
-    # 各模型 × 題型
+    # 各模型 × 題型（以及 × 源頭）
+    def group_table(col):
+        long = []
+        for m in ["human"] + models:
+            for typ, g in per_item[per_item[col] != ""].groupby(col):
+                if m == "human":
+                    long.append({"model": "human", col: typ, "題數": len(g), "acc": g["human_acc"].mean(),
+                                 "dk_rate": g["human_dk"].mean(), "know": g["human_know"].mean()})
+                else:
+                    long.append({"model": m, col: typ, "題數": len(g), "acc": g[f"{m}_acc_dk"].mean(),
+                                 "acc_forced": g[f"{m}_acc_forced"].mean(),
+                                 "acc_majority": g.get(f"{m}_acc_majority", pd.Series(dtype=float)).mean(),
+                                 "majority_match": g.get(f"{m}_majority_match", pd.Series(dtype=float)).mean(),
+                                 "dk_rate": g[f"{m}_dk_rate"].mean(), "know": g[f"{m}_fam_know"].mean()})
+        return pd.DataFrame(long)
+    if sources:
+        group_table("源頭").to_csv(os.path.join(args.out, "by_model_source.csv"), index=False, encoding="utf-8-sig")
     long = []
     for m in ["human"] + models:
         for typ, g in per_item.groupby("主要技巧"):
@@ -281,10 +313,68 @@ def main(args):
     calib = pd.DataFrame(cal)
     calib.to_csv(os.path.join(args.out, "calibration.csv"), index=False, encoding="utf-8-sig")
 
+    # 熟悉度自評 × 正確率交叉
+    fam_rows = []
+    if a is not None:
+        hh = a[a["完成且通過"] & a["fam_level"].notna()]
+        know = hh["fam_level"] >= 2
+        fam_rows.append(dict(
+            who="human", 單位="每筆作答", n_自評懂=int(know.sum()), acc_自評懂=hh.loc[know, "correct"].mean(),
+            n_自評不懂=int((~know).sum()), acc_自評不懂=hh.loc[~know, "correct"].mean(),
+            過度自信率=1 - hh.loc[know, "correct"].mean(),
+            跨題相關_熟悉vs答對=per_item["human_know"].corr(per_item["human_acc"], method="spearman"),
+            與人類熟悉度相關=1.0))
+    for m in models:
+        d = per_item[[f"{m}_fam_know", f"{m}_acc_dk", "human_know"]].dropna()
+        know = d[f"{m}_fam_know"] >= 0.5
+        fam_rows.append(dict(
+            who=m, 單位="每題（自評懂＝看過也懂＋自己會用的機率 ≥ 0.5）",
+            n_自評懂=int(know.sum()), acc_自評懂=d.loc[know, f"{m}_acc_dk"].mean(),
+            n_自評不懂=int((~know).sum()), acc_自評不懂=d.loc[~know, f"{m}_acc_dk"].mean(),
+            過度自信率=1 - d.loc[know, f"{m}_acc_dk"].mean(),
+            跨題相關_熟悉vs答對=d[f"{m}_fam_know"].corr(d[f"{m}_acc_dk"], method="spearman"),
+            與人類熟悉度相關=d[f"{m}_fam_know"].corr(d["human_know"], method="spearman")))
+    familiarity = pd.DataFrame(fam_rows)
+    familiarity.to_csv(os.path.join(args.out, "familiarity.csv"), index=False, encoding="utf-8-sig")
+
+    # 人機落差排序：給質性錯誤分析用
+    err = []
+    for _, r in per_item.iterrows():
+        h_ref = r["human_majority"] if r["題型"] == "mc" else ""
+        n_diff, gaps = 0, []
+        for m in models:
+            if r["題型"] == "mc":
+                n_diff += int(bool(r.get(f"{m}_choice")) and r.get(f"{m}_choice") != h_ref)
+                if pd.notna(r.get(f"{m}_acc_majority")) and pd.notna(r.get("human_major_share")):
+                    gaps.append(abs(r["human_major_share"] - r[f"{m}_acc_majority"]))
+            else:
+                ha = r["human_acc"] / (1 - r["human_dk"]) if r.get("human_dk", 1) < 1 else float("nan")
+                ma = r.get(f"{m}_acc_dk")
+                if pd.notna(ma) and pd.notna(ha):
+                    n_diff += int(ma < 0.5 <= ha)
+                    gaps.append(abs(ha - ma))
+        row = {"item_id": r["item_id"], "標籤": r["標籤"], "主要技巧": r["主要技巧"], "源頭": r["源頭"],
+               "題型": r["題型"], "正確答案": r["正確答案"], "人類多數": h_ref,
+               "人類多數比例": r.get("human_major_share"), "人類共識": r.get("human_agreement", ""),
+               "人類不知道比例": r.get("human_dk"), "與人類多數不同的模型數": n_diff,
+               "平均落差": sum(gaps) / len(gaps) if gaps else float("nan")}
+        for m in models:
+            row[f"{m}_選擇"] = r.get(f"{m}_choice", "")
+        row["錯誤層次（音韻／詞彙／構式／語用／語言接觸／其他）"] = ""
+        row["說明"] = ""
+        err.append(row)
+    error_cases = pd.DataFrame(err).sort_values(["與人類多數不同的模型數", "平均落差"], ascending=False)
+    error_cases.to_csv(os.path.join(args.out, "error_cases.csv"), index=False, encoding="utf-8-sig")
+    print(f"\n人機落差最大的 {args.top} 題（完整清單見 error_cases.csv）：")
+    print(error_cases.head(args.top)[["item_id", "標籤", "主要技巧", "人類多數", "與人類多數不同的模型數",
+                                       "平均落差"]].round(2).to_string(index=False))
+    print("\n熟悉度自評 × 正確率：")
+    print(familiarity.round(2).to_string(index=False))
+
     if not args.no_plots:
         plot(by_type, calib, os.path.join(args.out, "plots"))
     print(by_type.round(3).to_string(index=False))
-    return per_item, by_type, calib
+    return per_item, by_type, calib, familiarity, error_cases
 
 
 def plot(by_type, calib, outdir):
@@ -328,6 +418,8 @@ if __name__ == "__main__":
     p.add_argument("--people")
     p.add_argument("--exclude", default="")
     p.add_argument("--recode")
+    p.add_argument("--sources")
+    p.add_argument("--top", type=int, default=10)
     p.add_argument("--out", default="results")
     p.add_argument("--no-plots", action="store_true")
     main(p.parse_args())
