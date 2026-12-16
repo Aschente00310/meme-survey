@@ -189,6 +189,12 @@ md("""
 code("""
 display(error_cases.head(10))
 display(familiarity)
+import pandas as pd
+# 迷因源頭分組（有放 迷因源頭.csv 才會產生）
+for f in ['by_model_source_group.csv', 'by_model_source.csv']:
+    p = f'{WORK}/results/{f}'
+    if os.path.exists(p):
+        print(f); display(pd.read_csv(p))
 """)
 
 nb = {"cells": cells, "metadata": {"accelerator": "GPU", "colab": {"provenance": [], "gpuType": "T4"},
