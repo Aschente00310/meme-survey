@@ -18,6 +18,7 @@
   error_cases.csv       人機落差排序（全部題目，最前面的是落差最大者），附空白欄位供質性錯誤分析
   by_model_source.csv   （有 --sources 時）各模型 × 迷因源頭的平均
   by_model_source_group.csv （源頭檔有「源頭大類」欄時）各模型 × 源頭大類的平均
+  by_model_time.csv     （源頭檔有「開始流行」欄時）各模型 × 時間類別（A 較可能在訓練資料中／B 晚於模型／C 不確定）
   background.csv        （有跑背景知識條件時）同題有無背景的答對率、不知道比例與最常選答案
   agreement.csv         依人類共識程度（共識／有爭議／反轉）分組，各模型對設定答案與對人類多數的符合率
   plots/*.png           兩張圖
@@ -31,6 +32,44 @@ import re
 import pandas as pd
 
 DK = "不知道"
+
+# 時間類別：比較迷因「開始流行」時間與各模型的公開時間。
+# 開源模型多半沒有公布訓練資料截止日，所以用保守的規則：
+#   A 較可能在訓練資料中：流行起點不晚於 A_BEFORE（Llama 系基底模型公布的截止日 2023-12 再往前留半年）
+#   B 晚於模型：流行起點不早於該模型公開的月份
+#   C 不確定：介於兩者之間，或流行起點查不到
+# 只有年份時，視為該年 1 月到 12 月都有可能，三類都用最保守的一端判定。
+A_BEFORE = (2023, 6)
+MODEL_RELEASE = {            # 模型標籤 → 公開月份（Hugging Face／官方公告）
+    "qwen2.5-3b": (2024, 9), "qwen2.5-7b": (2024, 9),
+    "breeze2-3b": (2025, 1), "breeze-7b": (2024, 3),
+    "taide-8b": (2025, 2),
+}
+
+
+def _ym_range(text):
+    """'2024-06' → ((2024,6),(2024,6))；'2024' → ((2024,1),(2024,12))；空白 → None。"""
+    text = (text or "").strip()
+    m = re.match(r"^(\d{4})(?:-(\d{1,2}))?$", text)
+    if not m:
+        return None
+    y = int(m.group(1))
+    return ((y, int(m.group(2))),) * 2 if m.group(2) else ((y, 1), (y, 12))
+
+
+def time_class(start, model):
+    """依迷因流行起點與模型公開月份回傳 A／B／C；不認得的模型回傳空字串。"""
+    if model not in MODEL_RELEASE:
+        return ""
+    rng = _ym_range(start)
+    if rng is None:
+        return "C"
+    earliest, latest = rng
+    if latest <= A_BEFORE:
+        return "A"
+    if earliest >= MODEL_RELEASE[model]:
+        return "B"
+    return "C"
 FAM = ["沒看過", "看過但不懂", "看過也懂", "自己會用"]
 _PUNCT = re.compile(r"[\s　，。、！？；：「」『』（）,.!?;:'\"()\-—～~…]")
 
@@ -202,12 +241,14 @@ def main(args):
     resp = pd.read_csv(args.responses, dtype=str, encoding="utf-8-sig").fillna("")
     exclude = [x.strip() for x in (args.exclude or "").split(",") if x.strip()]
     rules = load_recode(getattr(args, "recode", None))
-    sources, source_groups = {}, {}
+    sources, source_groups, starts = {}, {}, {}
     if getattr(args, "sources", None):
         sdf = pd.read_csv(args.sources, dtype=str, encoding="utf-8-sig").fillna("")
         sources = dict(zip(sdf["item_id"].str.strip(), sdf["源頭"].str.strip()))
         if "源頭大類" in sdf.columns:
             source_groups = dict(zip(sdf["item_id"].str.strip(), sdf["源頭大類"].str.strip()))
+        if "開始流行" in sdf.columns:
+            starts = dict(zip(sdf["item_id"].str.strip(), sdf["開始流行"].str.strip()))
 
     hstats = {}
     a = None
@@ -295,6 +336,23 @@ def main(args):
         group_table("源頭").to_csv(os.path.join(args.out, "by_model_source.csv"), index=False, encoding="utf-8-sig")
     if source_groups:
         group_table("源頭大類").to_csv(os.path.join(args.out, "by_model_source_group.csv"), index=False, encoding="utf-8-sig")
+    if starts:
+        # 每個模型各自的時間類別（同一題對不同模型可能分在不同類）
+        trows = []
+        for m in models:
+            cls = per_item["item_id"].map(lambda i: time_class(starts.get(i, ""), m))
+            if not (cls != "").any():
+                continue
+            for c, g in per_item.groupby(cls):
+                if c == "":
+                    continue
+                trows.append({"model": m, "時間類別": c, "題數": len(g),
+                              "acc": g[f"{m}_acc_dk"].mean(), "acc_forced": g[f"{m}_acc_forced"].mean(),
+                              "dk_rate": g[f"{m}_dk_rate"].mean(), "know": g[f"{m}_fam_know"].mean(),
+                              "human_acc": g["human_acc"].mean(), "human_dk": g["human_dk"].mean(),
+                              "題目": "、".join(g["item_id"])})
+        if trows:
+            pd.DataFrame(trows).to_csv(os.path.join(args.out, "by_model_time.csv"), index=False, encoding="utf-8-sig")
     long = []
     for m in ["human"] + models:
         for typ, g in per_item.groupby("主要技巧"):
