@@ -6,6 +6,7 @@
   --answers    試算表「作答」分頁下載成 CSV
   --people     試算表「參與者」分頁下載成 CSV
   --exclude    要排除的參與者 ID（例如先導測試），逗號分隔
+  --mechanisms （選用）機制標註 CSV：item_id, 次要機制（、分隔）［, 標註者2_主要技巧, 標註者2_次要機制］
   --sources    （選用）迷因源頭標註 CSV：item_id, 源頭［, 源頭大類］（其他欄位會被忽略）
   --recode     （選用）填空題人工判定規則 CSV：item_id, pattern（正規表示式）, 判定（正確／錯誤／不知道）, 理由
                依檔案順序比對，第一條符合的規則決定結果；都不符合才用正確答案比對。
@@ -18,6 +19,8 @@
   error_cases.csv       人機落差排序（全部題目，最前面的是落差最大者），附空白欄位供質性錯誤分析
   by_model_source.csv   （有 --sources 時）各模型 × 迷因源頭的平均
   by_model_source_group.csv （源頭檔有「源頭大類」欄時）各模型 × 源頭大類的平均
+  by_model_mechanism.csv（有 --mechanisms 時）各模型 × 機制（主要＋次要，一題可屬多組）
+  mechanism_agreement.csv（機制檔有第二位標註者時）主要技巧一致率、kappa、次要機制 Jaccard
   by_model_time.csv     （源頭檔有「開始流行」欄時）各模型 × 時間類別（A 較可能在訓練資料中／B 晚於模型／C 不確定）
   background.csv        （有跑背景知識條件時）同題有無背景的答對率、不知道比例與最常選答案
   agreement.csv         依人類共識程度（共識／有爭議／反轉）分組，各模型對設定答案與對人類多數的符合率
@@ -233,6 +236,29 @@ def model_item_stats(resp, key, rules=None):
     return out
 
 
+def mechanism_agreement(r1, r2):
+    """兩位標註者的一致度：主要技巧用百分比一致與 Cohen's kappa，次要機制用平均 Jaccard。
+
+    r1、r2：{item_id: (主要技巧, [次要機制...])}，只比兩人都有標的題目。
+    """
+    ids = sorted(set(r1) & set(r2))
+    n = len(ids)
+    if not n:
+        return {"題數": 0}
+    a = [r1[i][0] for i in ids]
+    b = [r2[i][0] for i in ids]
+    po = sum(x == y for x, y in zip(a, b)) / n
+    cats = set(a) | set(b)
+    pe = sum((a.count(c) / n) * (b.count(c) / n) for c in cats)
+    kappa = (po - pe) / (1 - pe) if pe < 1 else float("nan")
+    jac = []
+    for i in ids:
+        s1, s2 = set(r1[i][1]), set(r2[i][1])
+        jac.append(1.0 if not (s1 | s2) else len(s1 & s2) / len(s1 | s2))
+    return {"題數": n, "主要技巧_一致率": po, "主要技巧_kappa": kappa, "次要機制_平均Jaccard": sum(jac) / n,
+            "主要技巧不一致的題目": "、".join(i for i, x, y in zip(ids, a, b) if x != y)}
+
+
 # ---------------------------------------------------------------- 主程式
 
 def main(args):
@@ -249,6 +275,15 @@ def main(args):
             source_groups = dict(zip(sdf["item_id"].str.strip(), sdf["源頭大類"].str.strip()))
         if "開始流行" in sdf.columns:
             starts = dict(zip(sdf["item_id"].str.strip(), sdf["開始流行"].str.strip()))
+
+    mech = {}
+    if getattr(args, "mechanisms", None):
+        mdf = pd.read_csv(args.mechanisms, dtype=str, encoding="utf-8-sig").fillna("")
+        split = lambda x: [t.strip() for t in re.split(r"[、,，/]", x) if t.strip()]
+        for _, r in mdf.iterrows():
+            mech[r["item_id"].strip()] = {"次要": split(r.get("次要機制", "")),
+                                          "r2_main": r.get("標註者2_主要技巧", "").strip(),
+                                          "r2_sec": split(r.get("標註者2_次要機制", ""))}
 
     hstats = {}
     a = None
@@ -271,7 +306,8 @@ def main(args):
                "human_majority": h.get("human_majority", ""), "human_major_share": h.get("human_major_share"),
                "human_key_share": h.get("human_key_share"), "human_agreement": h.get("human_agreement", ""),
                "human_fam_mean": h.get("human_fam_mean"), "human_know": h.get("human_know"),
-               "源頭": sources.get(iid, ""), "源頭大類": source_groups.get(iid, "")}
+               "源頭": sources.get(iid, ""), "源頭大類": source_groups.get(iid, ""),
+               "次要機制": "、".join(mech.get(iid, {}).get("次要", []))}
         for m in models:
             s = mstats.get((m, iid), {})
             row[f"{m}_acc_dk"] = s.get("acc_dk")
@@ -318,10 +354,11 @@ def main(args):
     per_item.to_csv(os.path.join(args.out, "per_item.csv"), index=False, encoding="utf-8-sig")
 
     # 各模型 × 題型（以及 × 源頭）
-    def group_table(col):
+    def group_table(col, df=None):
+        df = per_item if df is None else df
         long = []
         for m in ["human"] + models:
-            for typ, g in per_item[per_item[col] != ""].groupby(col):
+            for typ, g in df[df[col] != ""].groupby(col):
                 if m == "human":
                     long.append({"model": "human", col: typ, "題數": len(g), "acc": g["human_acc"].mean(),
                                  "dk_rate": g["human_dk"].mean(), "know": g["human_know"].mean()})
@@ -336,6 +373,22 @@ def main(args):
         group_table("源頭").to_csv(os.path.join(args.out, "by_model_source.csv"), index=False, encoding="utf-8-sig")
     if source_groups:
         group_table("源頭大類").to_csv(os.path.join(args.out, "by_model_source_group.csv"), index=False, encoding="utf-8-sig")
+    if mech:
+        # 機制（主要＋次要）：一題可以屬於多個機制，所以各組的題目會重疊；只能描述，不能相加
+        def labels(iid):
+            prim = str(key.at[iid, "主要技巧"]).strip()
+            out = set(prim.split("／")) if prim == "語用／典故" else {prim}
+            out |= set(mech[iid]["次要"])
+            return sorted(x for x in out if x)
+        ex = per_item.assign(機制=per_item["item_id"].map(lambda i: labels(i) if i in mech else [])).explode("機制").fillna({"機制": ""})
+        group_table("機制", ex).to_csv(os.path.join(args.out, "by_model_mechanism.csv"), index=False, encoding="utf-8-sig")
+        rated = {i: v for i, v in mech.items() if v["r2_main"]}
+        if rated:
+            agree = mechanism_agreement({i: (str(key.at[i, "主要技巧"]).strip(), v["次要"]) for i, v in rated.items() if i in key.index},
+                                        {i: (v["r2_main"], v["r2_sec"]) for i, v in rated.items() if i in key.index})
+            pd.DataFrame([agree]).to_csv(os.path.join(args.out, "mechanism_agreement.csv"), index=False, encoding="utf-8-sig")
+            print("機制標註一致度：", agree)
+
     if starts:
         # 每個模型各自的時間類別（同一題對不同模型可能分在不同類）
         trows = []
@@ -507,6 +560,7 @@ if __name__ == "__main__":
     p.add_argument("--exclude", default="")
     p.add_argument("--recode")
     p.add_argument("--sources")
+    p.add_argument("--mechanisms")
     p.add_argument("--top", type=int, default=10)
     p.add_argument("--out", default="results")
     p.add_argument("--no-plots", action="store_true")

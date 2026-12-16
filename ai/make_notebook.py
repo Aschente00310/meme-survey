@@ -202,7 +202,7 @@ md("""
 
 `EXCLUDE` 填要排除的參與者 ID（例如先導測試），用逗號分隔。
 
-填空題的人工判定規則（`填空題人工判定.csv`）與迷因源頭標註（`迷因源頭.csv`）也放進 `meme_ai/data/`：程式會依目前的正確答案和這些規則重新判定人類與模型的填空題，不使用試算表裡作答當下的「是否正確」。
+填空題的人工判定規則（`填空題人工判定.csv`）、迷因源頭標註（`迷因源頭.csv`）與機制標註（`機制標註.csv`，含次要機制；若有第二位標註者，填在「標註者2」兩欄就會算一致度）也放進 `meme_ai/data/`：程式會依目前的正確答案和這些規則重新判定人類與模型的填空題，不使用試算表裡作答當下的「是否正確」。
 """)
 code("""
 import argparse, score
@@ -213,7 +213,8 @@ opt = lambda name: f'{D}/{name}' if os.path.exists(f'{D}/{name}') else None
 per_item, by_type, calib, familiarity, error_cases = score.main(argparse.Namespace(
     responses=OUT, key=f'{D}/key.csv', answers=f'{D}/answers.csv', people=f'{D}/people.csv',
     exclude=EXCLUDE, out=f'{WORK}/results', no_plots=False, top=10,
-    recode=opt('填空題人工判定.csv'), sources=opt('迷因源頭.csv')))
+    recode=opt('填空題人工判定.csv'), sources=opt('迷因源頭.csv'),
+    mechanisms=opt('機制標註.csv')))
 from IPython.display import Image
 display(Image(f'{WORK}/results/plots/acc_by_type.png'))
 display(Image(f'{WORK}/results/plots/familiarity_vs_acc.png'))
@@ -231,7 +232,8 @@ display(error_cases.head(10))
 display(familiarity)
 import pandas as pd
 # 迷因源頭分組（有放 迷因源頭.csv 才會產生）；背景知識條件（有跑才會產生）
-for f in ['by_model_source_group.csv', 'by_model_source.csv', 'background.csv']:
+for f in ['by_model_mechanism.csv', 'mechanism_agreement.csv', 'by_model_time.csv',
+          'by_model_source_group.csv', 'by_model_source.csv', 'background.csv']:
     p = f'{WORK}/results/{f}'
     if os.path.exists(p):
         print(f); display(pd.read_csv(p))
