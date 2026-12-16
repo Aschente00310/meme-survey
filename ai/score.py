@@ -6,7 +6,7 @@
   --answers    試算表「作答」分頁下載成 CSV
   --people     試算表「參與者」分頁下載成 CSV
   --exclude    要排除的參與者 ID（例如先導測試），逗號分隔
-  --sources    （選用）迷因源頭標註 CSV：item_id, 源頭（其他欄位會被忽略）
+  --sources    （選用）迷因源頭標註 CSV：item_id, 源頭［, 源頭大類］（其他欄位會被忽略）
   --recode     （選用）填空題人工判定規則 CSV：item_id, pattern（正規表示式）, 判定（正確／錯誤／不知道）, 理由
                依檔案順序比對，第一條符合的規則決定結果；都不符合才用正確答案比對。
                這個檔案含答案線索，請和其他資料一起放在雲端硬碟，不要上傳 GitHub。
@@ -17,6 +17,7 @@
   familiarity.csv       熟悉度自評 × 正確率交叉：自評懂／不懂各自的答對率、過度自信率、跨題相關
   error_cases.csv       人機落差排序（全部題目，最前面的是落差最大者），附空白欄位供質性錯誤分析
   by_model_source.csv   （有 --sources 時）各模型 × 迷因源頭的平均
+  by_model_source_group.csv （源頭檔有「源頭大類」欄時）各模型 × 源頭大類的平均
   agreement.csv         依人類共識程度（共識／有爭議／反轉）分組，各模型對設定答案與對人類多數的符合率
   plots/*.png           兩張圖
 """
@@ -200,10 +201,12 @@ def main(args):
     resp = pd.read_csv(args.responses, dtype=str, encoding="utf-8-sig").fillna("")
     exclude = [x.strip() for x in (args.exclude or "").split(",") if x.strip()]
     rules = load_recode(getattr(args, "recode", None))
-    sources = {}
+    sources, source_groups = {}, {}
     if getattr(args, "sources", None):
         sdf = pd.read_csv(args.sources, dtype=str, encoding="utf-8-sig").fillna("")
         sources = dict(zip(sdf["item_id"].str.strip(), sdf["源頭"].str.strip()))
+        if "源頭大類" in sdf.columns:
+            source_groups = dict(zip(sdf["item_id"].str.strip(), sdf["源頭大類"].str.strip()))
 
     hstats = {}
     a = None
@@ -226,7 +229,7 @@ def main(args):
                "human_majority": h.get("human_majority", ""), "human_major_share": h.get("human_major_share"),
                "human_key_share": h.get("human_key_share"), "human_agreement": h.get("human_agreement", ""),
                "human_fam_mean": h.get("human_fam_mean"), "human_know": h.get("human_know"),
-               "源頭": sources.get(iid, "")}
+               "源頭": sources.get(iid, ""), "源頭大類": source_groups.get(iid, "")}
         for m in models:
             s = mstats.get((m, iid), {})
             row[f"{m}_acc_dk"] = s.get("acc_dk")
@@ -265,6 +268,8 @@ def main(args):
         return pd.DataFrame(long)
     if sources:
         group_table("源頭").to_csv(os.path.join(args.out, "by_model_source.csv"), index=False, encoding="utf-8-sig")
+    if source_groups:
+        group_table("源頭大類").to_csv(os.path.join(args.out, "by_model_source_group.csv"), index=False, encoding="utf-8-sig")
     long = []
     for m in ["human"] + models:
         for typ, g in per_item.groupby("主要技巧"):
