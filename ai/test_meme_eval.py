@@ -16,4 +16,9 @@ with tempfile.TemporaryDirectory() as d:
     assert me.done_keys(out, "a") == {t["key"] for t in tasks}
     stats = me.summary(out)
     assert all(s["err"] == 0 and s["unparsed"] == 0 for s in stats.values())
-print("ok：", len(tasks), "筆／模型")
+# 背景知識條件：只加在選擇題，背景放在題目前面，條件名稱 bg_dk／bg_forced
+bg = me.build_bg_tasks(items, {"M006": "測試背景", "M009": "填空題不該加"})
+assert {t["condition"] for t in bg} == {"bg_dk", "bg_forced"} and {t["item"]["item_id"] for t in bg} == {"M006"}
+assert me.make_messages(bg[0])[1]["content"].startswith("背景資料：測試背景")
+assert not ({t["key"] for t in bg} & {t["key"] for t in tasks})
+print("ok：", len(tasks), "筆／模型；背景條件測試通過")

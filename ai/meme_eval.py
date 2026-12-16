@@ -93,6 +93,32 @@ def build_tasks(items, conditions=("dk", "forced", "fam", "text"), repeats=1):
     return tasks
 
 
+def load_background(path):
+    """讀「背景提示」檔（item_id, 背景）。這個檔只放使用者雲端硬碟，不進 GitHub。"""
+    with open(path, encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
+    return {r["item_id"].strip(): r["背景"].strip() for r in rows if (r.get("背景") or "").strip()}
+
+
+def build_bg_tasks(items, background):
+    """背景知識條件：只對有背景的選擇題，在題目前加一段背景，再做 dk 與 forced（各自輪轉）。
+
+    背景只寫來源、時間、原始情境與必要的文化指涉，不說明語言機制、不暗示答案。
+    條件名稱為 bg_dk、bg_forced，和沒有背景的 dk、forced 對照。
+    """
+    tasks = []
+    for it in items:
+        bg = background.get(it["item_id"])
+        if not bg or it["題型"] == "text":
+            continue
+        for t in build_tasks([it], conditions=("dk", "forced")):
+            t["condition"] = "bg_" + t["condition"]
+            t["background"] = bg
+            t["key"] = f"{it['item_id']}|{t['condition']}|{t['rotation']}|{t['repeat']}"
+            tasks.append(t)
+    return tasks
+
+
 SYSTEM_PROMPT = ("你將作答一份關於臺灣網路用語的問卷。請依你自己的理解作答，"
                  "不要查資料。")
 
@@ -103,6 +129,9 @@ def make_messages(task):
     shown = (it.get("顯示文字") or "").strip()
     head = (ctx + "\n" if ctx else "") + f"「{shown}」"
     cond = task["condition"]
+    if cond.startswith("bg_"):
+        head = f"背景資料：{task['background']}\n\n" + head
+        cond = cond[3:]
     if cond == "text":
         body = (f"{head}\n\n{it['問題'].strip()}\n\n"
                 "請直接寫出答案，不需要解釋。")

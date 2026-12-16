@@ -18,6 +18,7 @@
   error_cases.csv       人機落差排序（全部題目，最前面的是落差最大者），附空白欄位供質性錯誤分析
   by_model_source.csv   （有 --sources 時）各模型 × 迷因源頭的平均
   by_model_source_group.csv （源頭檔有「源頭大類」欄時）各模型 × 源頭大類的平均
+  background.csv        （有跑背景知識條件時）同題有無背景的答對率、不知道比例與最常選答案
   agreement.csv         依人類共識程度（共識／有爭議／反轉）分組，各模型對設定答案與對人類多數的符合率
   plots/*.png           兩張圖
 """
@@ -177,7 +178,7 @@ def model_item_stats(resp, key, rules=None):
             s["acc_dk"] = s["acc_text"]
             s["text_answer"] = t["chosen_option"].iloc[0] if len(t) else ""
         else:
-            for cond in ("dk", "forced"):
+            for cond in ("dk", "forced", "bg_dk", "bg_forced"):
                 d = option_dist(g[g["condition"] == cond])
                 s[f"acc_{cond}"] = d.get(ans, 0.0) if d else float("nan")
                 s[f"dist_{cond}"] = d
@@ -249,6 +250,30 @@ def main(args):
         rows.append(row)
     per_item = pd.DataFrame(rows)
     os.makedirs(args.out, exist_ok=True)
+
+    # 背景知識條件：同一題、同一模型，有無背景的比較（只有跑過 bg_ 條件才輸出）
+    bg_rows = []
+    for (m, iid), st in mstats.items():
+        if not st.get("dist_bg_dk") and not st.get("dist_bg_forced"):
+            continue
+        h = hstats.get(iid, {})
+        maj = h.get("human_majority", "")
+        r = {"model": m, "item_id": iid, "標籤": key.at[iid, "標籤"], "主要技巧": key.at[iid, "主要技巧"],
+             "源頭": sources.get(iid, ""), "human_acc": h.get("human_acc"), "human_majority": maj}
+        for c in ("dk", "forced"):
+            r[f"acc_{c}"] = st.get(f"acc_{c}")
+            r[f"acc_bg_{c}"] = st.get(f"acc_bg_{c}")
+            r[f"Δacc_{c}"] = (st.get(f"acc_bg_{c}") - st.get(f"acc_{c}")) if st.get(f"dist_{c}") and st.get(f"dist_bg_{c}") else float("nan")
+            r[f"modal_{c}"] = st.get(f"modal_{c}", "")
+            r[f"modal_bg_{c}"] = st.get(f"modal_bg_{c}", "")
+        r["dk_rate"] = st.get("dk_rate")
+        r["dk_rate_bg"] = (st.get("dist_bg_dk") or {}).get(DK, float("nan")) if st.get("dist_bg_dk") else float("nan")
+        if maj:
+            r["majority_bg_forced"] = (st.get("dist_bg_forced") or {}).get(maj, float("nan"))
+        bg_rows.append(r)
+    background = pd.DataFrame(bg_rows)
+    if len(background):
+        background.sort_values(["item_id", "model"]).to_csv(os.path.join(args.out, "background.csv"), index=False, encoding="utf-8-sig")
     per_item.to_csv(os.path.join(args.out, "per_item.csv"), index=False, encoding="utf-8-sig")
 
     # 各模型 × 題型（以及 × 源頭）

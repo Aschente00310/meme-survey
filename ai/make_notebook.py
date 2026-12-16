@@ -45,6 +45,15 @@ TRIAL = f'{{WORK}}/trial.csv'
 
 items = me.load_items()                           # 公開版題庫，問卷 B
 tasks = me.build_tasks(items)
+# 背景知識條件（探索性子實驗）：雲端硬碟 meme_ai/data/ 有「背景提示.csv」才會加入。
+# 這個檔只放雲端硬碟，不進 GitHub。之後才放檔也沒關係：重跑這格與各模型的 run 格，會只補跑新加的提問。
+BG = f'{{WORK}}/data/背景提示.csv'
+if os.path.exists(BG):
+    bg_tasks = me.build_bg_tasks(items, me.load_background(BG))
+    tasks += bg_tasks
+    print('背景知識條件：', len({{t['item']['item_id'] for t in bg_tasks}}), '題，', len(bg_tasks), '次提問')
+else:
+    print('沒有找到背景提示.csv：本次不跑背景知識條件')
 print('題數', len(items), '；每個模型要問', len(tasks), '次')
 print(me.make_messages(tasks[0])[1]['content'])
 """)
@@ -214,13 +223,15 @@ md("""
 ## 6. 質性錯誤分析清單
 
 `error_cases.csv` 依「有幾個模型跟人類多數選得不同」與「平均落差」排序。最前面的題目是錯誤分析的首選：在最後兩欄填上錯誤層次與說明（可在雲端硬碟用試算表開啟編輯）。
+
+`background.csv` 是背景知識子實驗：事先選定的 10 題（涵蓋六種主要技巧與不同源頭，W016 是背景不含有用資訊的對照），比較同一模型有無背景時的答對率（`Δacc_dk`、`Δacc_forced`）與選「不知道」的比例。解讀時注意：給了背景就答對，只表示背景有幫助，不直接等於原本是知識缺口；給了還答錯，也不直接等於語言機制障礙。
 """)
 code("""
 display(error_cases.head(10))
 display(familiarity)
 import pandas as pd
-# 迷因源頭分組（有放 迷因源頭.csv 才會產生）
-for f in ['by_model_source_group.csv', 'by_model_source.csv']:
+# 迷因源頭分組（有放 迷因源頭.csv 才會產生）；背景知識條件（有跑才會產生）
+for f in ['by_model_source_group.csv', 'by_model_source.csv', 'background.csv']:
     p = f'{WORK}/results/{f}'
     if os.path.exists(p):
         print(f); display(pd.read_csv(p))
