@@ -19,7 +19,7 @@ import time
 import urllib.request
 from datetime import datetime, timezone
 
-PROMPT_VERSION = "v1-2026-12-14"
+PROMPT_VERSION = "v2-2026-12-17"  # v2：新增 seq 條件；其他條件的提示文字不變
 PUBLIC_ITEMS_URL = ("https://raw.githubusercontent.com/Aschente00310/meme-survey/main/"
                     "items/%E9%A1%8C%E5%BA%AB_%E5%85%AC%E9%96%8B%E7%89%88.csv")
 DK = "不知道"
@@ -58,12 +58,16 @@ def substantive_options(item):
 
 # ---------------------------------------------------------------- 施測工作
 
-def build_tasks(items, conditions=("dk", "forced", "fam", "text"), repeats=1):
+def build_tasks(items, conditions=("dk", "forced", "fam", "seq", "text"), repeats=1):
     """展開成一筆一筆的提問。
 
     dk     ：保留「不知道」（放最後），實質選項輪轉 n 次
     forced ：拿掉「不知道」，實質選項輪轉 n 次
-    fam    ：熟悉度 4 選 1，輪轉 4 次
+    fam    ：熟悉度 4 選 1，輪轉 4 次（獨立提問）
+    seq    ：照人類問卷的順序，同一段對話裡先答熟悉度、再答題意（保留「不知道」）。
+             熟悉度那一輪的回答，依序固定成四個等級各跑一次（條件名稱 seq:沒看過 等），
+             題意選項輪轉 n 次。計分時再用 fam 條件的熟悉度機率加權，
+             得到「模型自評某個等級時，選不知道、選對的機率」，和人類資料逐格對照。
     text   ：填空題直接作答一次
     """
     tasks = []
@@ -83,6 +87,15 @@ def build_tasks(items, conditions=("dk", "forced", "fam", "text"), repeats=1):
                         order = order + [DK]
                     for rep in range(repeats):
                         tasks.append(dict(item=it, condition=cond, rotation=r, repeat=rep, options=order))
+        if ("seq" in conditions and it["題型"] != "text"
+                and it.get("注意力檢查", "").strip().upper() != "Y"):
+            subs = substantive_options(it)
+            for f in FAMILIARITY:
+                for r in range(len(subs)):
+                    order = subs[r:] + subs[:r] + [DK]
+                    for rep in range(repeats):
+                        tasks.append(dict(item=it, condition=f"seq:{f}", rotation=r, repeat=rep,
+                                          options=order, prior_fam=f))
         if "fam" in conditions and it.get("注意力檢查", "").strip().upper() != "Y":
             for r in range(len(FAMILIARITY)):
                 order = FAMILIARITY[r:] + FAMILIARITY[:r]
@@ -132,6 +145,15 @@ def make_messages(task):
     if cond.startswith("bg_"):
         head = f"背景資料：{task['background']}\n\n" + head
         cond = cond[3:]
+    if cond.startswith("seq:"):
+        # 和人類問卷相同的流程：先看情境與迷因、答熟悉度（固定順序），再答題意
+        fam_lines = "\n".join(f"{LETTERS[i]}. {o}" for i, o in enumerate(FAMILIARITY))
+        fam_letter = LETTERS[FAMILIARITY.index(task["prior_fam"])]
+        lines = "\n".join(f"{LETTERS[i]}. {o}" for i, o in enumerate(task["options"]))
+        return [{"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": f"{head}\n\n你看過這個說法嗎？\n{fam_lines}\n\n只回答一個字母。"},
+                {"role": "assistant", "content": fam_letter},
+                {"role": "user", "content": f"{it['問題'].strip()}\n{lines}\n\n不確定可以選「不知道」。只回答一個字母。"}]
     if cond == "text":
         body = (f"{head}\n\n{it['問題'].strip()}\n\n"
                 "請直接寫出答案，不需要解釋。")
@@ -312,12 +334,14 @@ class GeminiBackend(Backend):
 
     def _call(self, messages, max_tokens):
         sys_msg = "\n".join(m["content"] for m in messages if m["role"] == "system")
-        user = "\n".join(m["content"] for m in messages if m["role"] == "user")
+        # 多輪對話（seq 條件）要保留 assistant 那一輪；Gemini 的角色名稱是 model
+        contents = [{"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
+                    for m in messages if m["role"] != "system"]
         kw = dict(system_instruction=sys_msg, temperature=0, max_output_tokens=max_tokens)
         if self.thinking_budget is not None:
             kw["thinking_config"] = self.types.ThinkingConfig(thinking_budget=self.thinking_budget)
         r = self.client.models.generate_content(
-            model=self.model_id, contents=user, config=self.types.GenerateContentConfig(**kw))
+            model=self.model_id, contents=contents, config=self.types.GenerateContentConfig(**kw))
         for cand in (r.candidates or []):       # 沒開 Google 搜尋工具時不應有 grounding 資料
             gm = getattr(cand, "grounding_metadata", None)
             if gm and (getattr(gm, "web_search_queries", None) or getattr(gm, "grounding_chunks", None)):
