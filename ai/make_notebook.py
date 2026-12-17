@@ -17,12 +17,12 @@ def code(s):
 md("""
 # 迷因用語理解問卷：AI 施測
 
-讓開源模型做和人類相同的 50 題，作答紀錄存到你的 Google 雲端硬碟。全程免費：只用 Colab 免費 T4，不需要任何付費 API。
+讓開源模型做和人類相同的 50 題。**這一版不掛載 Google 雲端硬碟**：所有私有檔案（題庫、人工標註等）用上傳視窗直接選檔案上傳到這個 Colab 虛擬機裡，作答紀錄與結果也用下載視窗存回你的電腦。Colab 完全不會取得雲端硬碟的存取權。全程免費：只用 Colab 免費 T4，不需要任何付費 API。
 
 - 題目來自 GitHub 上的**公開版題庫**（不含正確答案），模型看不到答案。
-- 不需要 API 金鑰。只有選用的 TAIDE 需要 Hugging Face 讀取權杖（見第 2b 段），一樣自己貼進左側欄「🔑 密鑰」，不要貼進程式格。
+- 不需要 API 金鑰。只有選用的 TAIDE 需要 Hugging Face 讀取權杖（見第 2b 段），自己貼進左側欄「🔑 密鑰」，不要貼進程式格。
 - 開源模型需要 GPU：上方選單「執行階段 → 變更執行階段類型 → T4 GPU」。
-- 每個模型跑完就存檔；中途斷線，重新執行同一格會從斷點接著跑。
+- **重要**：這台虛擬機裡的檔案只存在這個 session，執行階段逾時、斷線或手動中斷都會清空（跟雲端硬碟不同）。每跑完一個模型，記得跑一次「備份作答紀錄」那格，把 `model_responses.csv` 下載到電腦；中途斷線的話，重新連線後先跑「還原作答紀錄」那格，把剛剛下載的檔案傳回去，就能接著跑。
 
 ### 設計主軸：迷因語感的三個面向
 
@@ -46,30 +46,53 @@ code(f"""
 !wget -q -O meme_eval.py {RAW}meme_eval.py
 !wget -q -O score.py {RAW}score.py
 
-from google.colab import drive, userdata
-drive.mount('/content/drive')
-import os, gc, importlib
+from google.colab import files, userdata
+import os, gc, importlib, shutil
 import meme_eval as me
 importlib.reload(me)
 
-WORK = '/content/drive/MyDrive/meme_ai'          # 作答紀錄與分析結果放這裡（只有你看得到）
-os.makedirs(WORK, exist_ok=True)
+WORK = '/content/meme_ai'          # 只存在這台虛擬機裡，不是雲端硬碟；斷線或逾時會清空，要自己下載備份
+os.makedirs(f'{{WORK}}/data', exist_ok=True)
+os.makedirs(f'{{WORK}}/results', exist_ok=True)
 OUT = f'{{WORK}}/model_responses.csv'
 TRIAL = f'{{WORK}}/trial.csv'
 
+def upload_to(folder):
+    \"\"\"跳出上傳視窗，把選擇的檔案存進 folder（保留原始檔名）。取消不選檔案也沒關係。\"\"\"
+    os.makedirs(folder, exist_ok=True)
+    up = files.upload()
+    for name, content in up.items():
+        with open(f'{{folder}}/{{name}}', 'wb') as f:
+            f.write(content)
+    print('已上傳：', list(up.keys()) or '（沒有選檔案）')
+    return list(up.keys())
+
 items = me.load_items()                           # 公開版題庫，問卷 B
 tasks = me.build_tasks(items)
-# 背景知識條件（探索性子實驗）：雲端硬碟 meme_ai/data/ 有「背景提示.csv」才會加入。
-# 這個檔只放雲端硬碟，不進 GitHub。之後才放檔也沒關係：重跑這格與各模型的 run 格，會只補跑新加的提問。
-BG = f'{{WORK}}/data/背景提示.csv'
+print('題數', len(items), '；基本提問數', len(tasks), '次（還沒加背景知識條件）')
+""")
+
+md("""
+背景知識子實驗（探索性，可跳過）：有「背景提示.csv」才會加入。下面這格會跳出上傳視窗；不想跑這個子實驗就直接按「取消」。這個檔只放在這個 Colab session，不進 GitHub；之後想加也可以晚點回來重跑這兩格，會自動補上新加的提問。
+""")
+code("""
+upload_to(f'{WORK}/data')
+BG = f'{WORK}/data/背景提示.csv'
 if os.path.exists(BG):
     bg_tasks = me.build_bg_tasks(items, me.load_background(BG))
     tasks += bg_tasks
-    print('背景知識條件：', len({{t['item']['item_id'] for t in bg_tasks}}), '題，', len(bg_tasks), '次提問')
+    print('背景知識條件：', len({t['item']['item_id'] for t in bg_tasks}), '題，', len(bg_tasks), '次提問')
 else:
-    print('沒有找到背景提示.csv：本次不跑背景知識條件')
-print('題數', len(items), '；每個模型要問', len(tasks), '次')
+    print('沒有背景提示.csv：本次不跑背景知識條件')
+print('每個模型要問', len(tasks), '次')
 print(me.make_messages(tasks[0])[1]['content'])
+""")
+
+md("""
+如果是接續之前中斷的 session：先跑這格，把你之前下載備份的 `model_responses.csv` 傳回來（檔名不要改），`me.run` 會自動跳過已經跑過的提問，接著跑。第一次跑就直接跳過這格。
+""")
+code("""
+upload_to(WORK)
 """)
 
 code("""
@@ -81,7 +104,7 @@ print('試跑提問數：', len(trial_tasks))
 
 def trial(backend):
     \"\"\"跑試跑題目，檢查三件事：①選項字母的 token 對應 ②letter_mass 接近 1 ③每種條件的提示與機率都合理。
-    原始資料存到雲端硬碟 pilot_<模型>.json 與 results/env_<模型>.json，跑正式施測前請人工看過。\"\"\"
+    原始資料存到 results/pilot_<模型>.json 與 results/env_<模型>.json，跑正式施測前請人工看過。\"\"\"
     import json, pandas as pd
     if os.path.exists(TRIAL):
         os.remove(TRIAL)
@@ -91,7 +114,6 @@ def trial(backend):
     low = df[pd.to_numeric(df['letter_mass'], errors='coerce') < 0.3]
     print('letter_mass < 0.3 的提問數：', len(low), '（應為 0；不是 0 就先回報）')
     if hasattr(backend, 'inspect'):
-        os.makedirs(f'{WORK}/results', exist_ok=True)
         env = backend.env_info()
         json.dump(env, open(f'{WORK}/results/env_{backend.label}.json', 'w'), ensure_ascii=False, indent=1)
         print('版本紀錄：', env)
@@ -107,13 +129,17 @@ def trial(backend):
             print('提示結尾：', repr(info['prompt_tail'][-120:]))
             print('下一個字前 10 名：', info['top_next_tokens'])
             print('選項字母機率（正規化）：', dict(zip(t['options'], info['letter_norm_prob'].values())) if info['letter_norm_prob'] else None)
-        json.dump(detail, open(f'{WORK}/pilot_{backend.label}.json', 'w'), ensure_ascii=False, indent=1)
+        json.dump(detail, open(f'{WORK}/results/pilot_{backend.label}.json', 'w'), ensure_ascii=False, indent=1)
 
 def free(backend):
     \"\"\"跑完開源模型後釋放 GPU 記憶體。\"\"\"
     import torch
     del backend.model
     gc.collect(); torch.cuda.empty_cache()
+
+def backup():
+    \"\"\"把目前的作答紀錄下載到你的電腦（這台虛擬機不是雲端硬碟，斷線會清空）。\"\"\"
+    files.download(OUT)
 """)
 
 md("""
@@ -134,6 +160,7 @@ trial(qwen)
 code("""
 me.run(qwen, tasks, OUT)      # 約 5–10 分鐘
 free(qwen)
+backup()      # 下載目前的作答紀錄備份到電腦
 """)
 
 code("""
@@ -144,6 +171,7 @@ trial(breeze)
 code("""
 me.run(breeze, tasks, OUT)
 free(breeze)
+backup()
 """)
 code("""
 # 備案：Breeze 7B（4 位元量化才放得進 T4）。上面成功就不用跑這兩格。
@@ -172,6 +200,7 @@ trial(qwen7)
 code("""
 me.run(qwen7, tasks, OUT)
 free(qwen7)
+backup()
 """)
 code("""
 taide = me.HFBackend('taide-8b', 'taide/Llama-3.1-TAIDE-LX-8B-Chat', load_in_4bit=True)
@@ -180,6 +209,7 @@ trial(taide)
 code("""
 me.run(taide, tasks, OUT)
 free(taide)
+backup()
 """)
 
 md("""
@@ -233,7 +263,14 @@ code("""
 me.run(cl, tasks, OUT)
 """)
 
-md("## 4. 檢查作答紀錄")
+md("""
+## 4. 檢查作答紀錄
+
+如果這是新開的 session（還沒在這裡跑過模型，只是要接著算分數），先跑這格把之前備份的 `model_responses.csv` 傳回來；同一個 session 剛跑完模型的話，直接跳過這格。
+""")
+code("""
+upload_to(WORK)
+""")
 code("""
 me.summary(OUT)
 """)
@@ -241,11 +278,16 @@ me.summary(OUT)
 md("""
 ## 5. 計分與人機比較（人類資料收集截止後再跑）
 
-從試算表把「題目」「作答」「參與者」三個分頁各下載成 CSV（檔案 → 下載 → 逗號分隔值），放進雲端硬碟的 `meme_ai/data/`，檔名分別改成 `key.csv`、`answers.csv`、`people.csv`。這三個檔案只留在你的雲端硬碟。
+從試算表把「題目」「作答」「參與者」三個分頁各下載成 CSV（檔案 → 下載 → 逗號分隔值），檔名分別改成 `key.csv`、`answers.csv`、`people.csv`。
+
+填空題的人工判定規則（`填空題人工判定.csv`）、迷因源頭標註（`迷因源頭.csv`）與機制標註（`機制標註.csv`，含次要機制、形式透明度、文化知識依賴；若有第二位標註者，填在「標註者2」欄就會算一致度）也準備好（若前面已經上傳過背景提示.csv，這裡不用重傳）。
+
+下面這格會跳出上傳視窗，一次全選這些檔案上傳到這個 Colab session（不會碰你雲端硬碟其他東西，這幾份本來也都只放在你自己電腦，不進 GitHub）。
 
 `EXCLUDE` 填要排除的參與者 ID（例如先導測試），用逗號分隔。
-
-填空題的人工判定規則（`填空題人工判定.csv`）、迷因源頭標註（`迷因源頭.csv`）與機制標註（`機制標註.csv`，含次要機制、形式透明度、文化知識依賴；若有第二位標註者，填在「標註者2」欄就會算一致度）也放進 `meme_ai/data/`：程式會依目前的正確答案和這些規則重新判定人類與模型的填空題，不使用試算表裡作答當下的「是否正確」。
+""")
+code("""
+upload_to(f'{WORK}/data')
 """)
 code("""
 import argparse, score
@@ -288,7 +330,7 @@ for f in ['inferability_corr.csv', 'inferability.csv', 'seq_by_familiarity.csv']
 md("""
 ## 7. 質性錯誤分析清單
 
-`error_cases.csv` 依「有幾個模型跟人類多數選得不同」與「平均落差」排序。最前面的題目是錯誤分析的首選：在最後兩欄填上錯誤層次與說明（可在雲端硬碟用試算表開啟編輯）。
+`error_cases.csv` 依「有幾個模型跟人類多數選得不同」與「平均落差」排序。最前面的題目是錯誤分析的首選：下載下來後在最後兩欄填上錯誤層次與說明（用試算表或 Excel 開啟編輯）。
 
 `background.csv` 是背景知識子實驗：事先選定的 10 題（涵蓋六種主要技巧與不同源頭，W016 是背景不含有用資訊的對照），比較同一模型有無背景時的答對率（`Δacc_dk`、`Δacc_forced`）與選「不知道」的比例。解讀時注意：給了背景就答對，只表示背景有幫助，不直接等於原本是知識缺口；給了還答錯，也不直接等於語言機制障礙。
 """)
@@ -302,6 +344,16 @@ for f in ['by_model_mechanism.csv', 'mechanism_agreement.csv', 'by_model_time.cs
     p = f'{WORK}/results/{f}'
     if os.path.exists(p):
         print(f); display(pd.read_csv(p))
+""")
+
+md("""
+## 8. 下載所有結果
+
+把整個 `results/` 資料夾（所有 CSV、圖、pilot／env 紀錄）打包成一個 zip 下載到電腦；之後要重跑分析或換電腦，再上傳回對應資料夾就好，不需要雲端硬碟。
+""")
+code("""
+shutil.make_archive(f'{WORK}/results_export', 'zip', f'{WORK}/results')
+files.download(f'{WORK}/results_export.zip')
 """)
 
 nb = {"cells": cells, "metadata": {"accelerator": "GPU", "colab": {"provenance": [], "gpuType": "T4"},
