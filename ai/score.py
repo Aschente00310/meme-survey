@@ -25,7 +25,8 @@
   yugan.csv             迷因語感三面向摘要（社群慣例共識、理解狀態覺知、陌生形式推導），人類與各模型一列
   yugan_by_group.csv    同上，依機制、題目、源頭、形式透明度、文化知識依賴、可推導度分組，附「模型−人類」的差
   inferability.csv      逐題人類可推導度（原始、收縮後、90% 區間）與各模型選社群參照的機率
-  inferability_corr.csv 模型表現與人類可推導度的 Spearman 相關（後驗抽樣區間；描述用）
+  inferability_corr.csv 模型表現與人類可推導度的 Spearman 相關（後驗直接抽樣區間；先驗強度敏感度；描述用）
+  inferability_prior.csv 各類題目的 Beta 先驗：邊際概似估計、動差法交叉檢查、是否碰到邊界或用備援
   seq_by_familiarity.csv（敏感度分析）依熟悉度分層：人類實際作答 vs 模型 seq 條件的自評加權條件回答分布
   background.csv        （有跑背景知識條件時）同題有無背景的答對率、不知道比例與最常選答案
   agreement.csv         依人類共識程度（共識／有爭議／反轉）分組，各模型對設定答案與對人類多數的符合率
@@ -281,29 +282,76 @@ def _wordplay(iid):
     return "文字遊戲" if str(iid).startswith("W") else "迷因"
 
 
+def _fit_beta_binomial(x, n):
+    """Beta-binomial 邊際概似估計先驗 (α, β)：每題的分母都納入。回傳 (α, β, 是否碰到邊界)。"""
+    import numpy as np
+    from scipy.optimize import minimize
+    from scipy.stats import betabinom
+    x, n = np.asarray(x, float), np.asarray(n, float)
+    lo, hi = np.log(0.5), np.log(1000.0)          # 先驗強度 α+β 的搜尋範圍（數值穩定用）
+
+    def nll(th):
+        mu = 1 / (1 + np.exp(-th[0]))
+        k = np.exp(np.clip(th[1], lo, hi))
+        return -betabinom.logpmf(x, n, mu * k, (1 - mu) * k).sum()
+    m0 = min(max(x.sum() / n.sum(), 0.02), 0.98)
+    res = minimize(nll, [np.log(m0 / (1 - m0)), np.log(10.0)], method="Nelder-Mead")
+    mu = 1 / (1 + np.exp(-res.x[0]))
+    k = float(np.exp(np.clip(res.x[1], lo, hi)))
+    hit = bool(res.x[1] <= lo + 1e-3 or res.x[1] >= hi - 1e-3) or not res.success
+    return mu * k, (1 - mu) * k, hit
+
+
+def _moment_strength(p):
+    m, v = p.mean(), p.var(ddof=1) if len(p) > 1 else 0.0
+    return (m * (1 - m) / v - 1) if (v and v > 0 and m * (1 - m) / v > 1) else float("nan")
+
+
 def add_inferability(per_item):
-    """人類可推導度 S 的收縮估計：同類題目（迷因／文字遊戲）各自用動差法估 Beta 先驗，算後驗平均與 90% 區間。"""
+    """人類可推導度 S（陌生形式推導的條件成功率）的收縮估計。
+
+    同類題目（迷因／文字遊戲）各自以 beta-binomial 邊際概似估計 Beta 先驗（主要方法），
+    動差法只當交叉檢查；後驗 Beta(α+x, β+n−x) 的平均與 90% 後驗可信區間。
+    另存先驗強度 2／10／20／50（平均不變）時的收縮值，作敏感度分析。
+    不懂而作答 1 人：只描述；2–4 人：納入但標「高度不確定」；5 人以上：一般。
+    """
     from scipy.stats import beta as _beta
     pi = per_item.copy()
-    for c in ("human_S_shrunk", "human_S_lo", "human_S_hi"):
+    for c in ("human_S_shrunk", "human_S_lo", "human_S_hi", "post_a", "post_b",
+              "S_k2", "S_k10", "S_k20", "S_k50"):
         pi[c] = float("nan")
     pi["可推導度"] = ""
+    pi["可推導度可靠度"] = ""
+    priors = []
     for grp, g in pi.groupby("題目"):
         ok = g[(g["human_R_n"].fillna(0) >= MIN_UNK_ANS)]
         if not len(ok):
             continue
-        p = (ok["human_R_x"] / ok["human_R_n"]).astype(float)
-        m, v = p.mean(), p.var(ddof=1) if len(p) > 1 else 0.0
-        # 動差法；變異太小或題數太少時，用強度 10 的弱先驗
-        k = (m * (1 - m) / v - 1) if (v and v > 0 and m * (1 - m) / v > 1) else 10.0
-        k = min(max(k, 2.0), 50.0)
-        a0, b0 = max(m * k, 0.5), max((1 - m) * k, 0.5)
+        x, n = ok["human_R_x"].astype(float), ok["human_R_n"].astype(float)
+        fallback = False
+        try:
+            a0, b0, hit = _fit_beta_binomial(x, n)
+        except Exception:
+            m = x.sum() / n.sum()
+            a0, b0, hit, fallback = m * 10, (1 - m) * 10, True, True
+        mom = _moment_strength(x / n)
+        priors.append({"題目": grp, "題數": len(ok), "先驗平均": a0 / (a0 + b0), "先驗強度（邊際概似）": a0 + b0,
+                       "先驗強度（動差法，交叉檢查）": mom, "碰到搜尋邊界": hit, "使用備援先驗": fallback})
+        mprior = a0 / (a0 + b0)
         for i, r in ok.iterrows():
-            a1, b1 = a0 + r["human_R_x"], b0 + r["human_R_n"] - r["human_R_x"]
+            xi, ni = r["human_R_x"], r["human_R_n"]
+            a1, b1 = a0 + xi, b0 + ni - xi
+            pi.at[i, "post_a"], pi.at[i, "post_b"] = a1, b1
             pi.at[i, "human_S_shrunk"] = a1 / (a1 + b1)
             pi.at[i, "human_S_lo"], pi.at[i, "human_S_hi"] = _beta.ppf([0.05, 0.95], a1, b1)
+            for k in (2, 10, 20, 50):
+                pi.at[i, f"S_k{k}"] = (mprior * k + xi) / (k + ni)
             pi.at[i, "可推導度"] = "高" if a1 / (a1 + b1) >= HIGH_INFER else "低"
+            pi.at[i, "可推導度可靠度"] = "高度不確定（2–4 人）" if ni < 5 else "一般（≥5 人）"
+    one = (pi["human_R_n"].fillna(0) == 1) & (pi["題型"] == "mc")
+    pi.loc[one, "可推導度可靠度"] = "只描述（1 人）"
     pi.loc[(pi["可推導度"] == "") & (pi["題型"] == "mc"), "可推導度"] = "無法估計"
+    pi.attrs["priors"] = pd.DataFrame(priors)
     return pi
 
 
@@ -319,40 +367,77 @@ def _human_metrics(h, pi):
     unk, kn = h[h["unk"]], h[~h["unk"]]
     r = {"題數": pi["item_id"].nunique(),
          "共識：選社群參照（macro）": pi["human_ref_share"].mean(),
-         "覺知：自評不懂時選不知道（micro）": unk["is_dk"].mean() if len(unk) else float("nan"),
-         "覺知：自評懂時選不知道（micro）": kn["is_dk"].mean() if len(kn) else float("nan"),
+         "覺知計算方式": "同一人先自評再作答（micro）",
+         "覺知：自評不懂棄答率": unk["is_dk"].mean() if len(unk) else float("nan"),
+         "覺知：自評理解棄答率": kn["is_dk"].mean() if len(kn) else float("nan"),
          "覺知：過度自信（micro）": ((~h["is_dk"]) & (~h["agree"])).mean() if len(h) else float("nan"),
          "推導：嘗試率 T（micro）": (1 - unk["is_dk"].mean()) if len(unk) else float("nan"),
          "推導：條件成功率 S（micro）": unk.loc[~unk["is_dk"], "agree"].mean() if (~unk["is_dk"]).any() else float("nan"),
          "推導：整體成功率 J（micro）": (unk["agree"] & ~unk["is_dk"]).mean() if len(unk) else float("nan"),
          "推導：整體成功率 J（macro）": pi.loc[pi["human_unk_n"].fillna(0) > 0, "human_J"].mean(),
          "自評不懂的作答數": len(unk), "自評懂的比例": pi["human_K"].mean()}
-    r["覺知：棄答落差"] = r["覺知：自評不懂時選不知道（micro）"] - r["覺知：自評懂時選不知道（micro）"]
+    r["覺知：棄答差"] = r["覺知：自評不懂棄答率"] - r["覺知：自評理解棄答率"]
     return r
 
 
+T_MIN = 0.1   # 加權嘗試率低於此值時，條件成功率 S 不解讀（分母太小）
+
+
+def _weighted(w, dk, ref):
+    import numpy as np
+    w, dk, ref = np.asarray(w, float), np.asarray(dk, float), np.asarray(ref, float)
+    ws, ks = w.sum(), (1 - w).sum()
+    dk_u = (w * dk).sum() / ws if ws else float("nan")
+    dk_k = ((1 - w) * dk).sum() / ks if ks else float("nan")
+    j = (w * ref).sum() / ws if ws else float("nan")
+    return dk_u, dk_k, j
+
+
 def _model_metrics(m, pi):
-    """模型三面向（獨立提問）：以模型在 fam 條件自評「不懂」的機率當權重，對照 dk 條件的作答。"""
+    """模型三面向（兩次獨立提問的組合）：fam 條件自評「不懂」的機率 w 當權重，對照 dk 條件的作答。
+
+    這是「自評不懂加權棄答率」等加權指標，不是觀察到的聯合條件機率。
+    附權重診斷（總權重 W、有效題數 ESS、最大單題占比）與逐題移除的敏感度範圍。
+    """
+    import numpy as np
     col = lambda c: pi.get(f"{m}_{c}", pd.Series(index=pi.index, dtype=float)).astype(float)
-    w, dk, ref = col("fam_unk"), col("dk_rate"), col("ref_dk")
-    ok = w.notna() & dk.notna()
-    wsum, ksum = (w[ok]).sum(), (1 - w[ok]).sum()
-    dk_unk = (w[ok] * dk[ok]).sum() / wsum if wsum else float("nan")
-    dk_kn = ((1 - w[ok]) * dk[ok]).sum() / ksum if ksum else float("nan")
-    j_unk = (w[ok] * ref[ok].fillna(0)).sum() / wsum if wsum else float("nan")
+    w, dk, ref = col("fam_unk"), col("dk_rate"), col("ref_dk").fillna(0)
+    ok = (w.notna() & dk.notna()).to_numpy()
+    W, D, F = w.to_numpy()[ok], dk.to_numpy()[ok], ref.to_numpy()[ok]
+    dk_u, dk_k, j = _weighted(W, D, F) if ok.any() else (float("nan"),) * 3
+    t = 1 - dk_u if dk_u == dk_u else float("nan")
+    ess = (W.sum() ** 2 / (W ** 2).sum()) if ok.any() and (W ** 2).sum() else float("nan")
+    loo_gap, loo_j = [], []
+    for k in range(len(W)):
+        keep = np.arange(len(W)) != k
+        if keep.sum():
+            a, b, c = _weighted(W[keep], D[keep], F[keep])
+            loo_gap.append(a - b)
+            loo_j.append(c)
     r = {"題數": pi["item_id"].nunique(),
          "共識：選社群參照（macro）": col("acc_majority").mean(),
          "共識：最常選＝社群參照": col("majority_match").mean(),
          "共識：與人類分布距離 JSD": col("jsd").mean(),
-         "覺知：自評不懂時選不知道（micro）": dk_unk,
-         "覺知：自評懂時選不知道（micro）": dk_kn,
+         "覺知計算方式": "獨立提問，以自評不懂機率加權",
+         "覺知：自評不懂棄答率": dk_u,
+         "覺知：自評理解棄答率": dk_k,
          "覺知：過度自信（micro）": col("overconf").mean(),
          "覺知：自評懂與選不知道的等級相關": col("fam_know").corr(dk, method="spearman") if ok.sum() > 2 else float("nan"),
-         "推導：嘗試率 T（micro）": 1 - dk_unk if dk_unk == dk_unk else float("nan"),
-         "推導：條件成功率 S（micro）": j_unk / (1 - dk_unk) if dk_unk == dk_unk and dk_unk < 1 else float("nan"),
-         "推導：整體成功率 J（micro）": j_unk,
+         "推導：嘗試率 T（micro）": t,
+         "推導：條件成功率 S（micro）": (j / t) if t == t and t >= T_MIN else float("nan"),
+         "推導：整體成功率 J（micro）": j,
+         "權重：總權重 W": float(W.sum()) if ok.any() else float("nan"),
+         "權重：有效題數 ESS": ess,
+         "權重：最大單題占比": float(W.max() / W.sum()) if ok.any() and W.sum() else float("nan"),
+         "權重：穩定度": ("" if ess != ess else "高度集中（ESS<5）" if ess < 5 else "低穩定（ESS 5–10）" if ess < 10 else "一般"),
+         "敏感度：棄答差（逐題移除）最小": min(loo_gap) if loo_gap else float("nan"),
+         "敏感度：棄答差（逐題移除）最大": max(loo_gap) if loo_gap else float("nan"),
+         "敏感度：J（逐題移除）最小": min(loo_j) if loo_j else float("nan"),
+         "敏感度：J（逐題移除）最大": max(loo_j) if loo_j else float("nan"),
          "自評懂的比例": col("fam_know").mean()}
-    r["覺知：棄答落差"] = dk_unk - dk_kn if dk_unk == dk_unk and dk_kn == dk_kn else float("nan")
+    if t == t and t < T_MIN:
+        r["推導：備註"] = f"加權嘗試率低於 {T_MIN}，S 不解讀"
+    r["覺知：棄答差"] = dk_u - dk_k if dk_u == dk_u and dk_k == dk_k else float("nan")
     return r
 
 
@@ -360,7 +445,7 @@ def yugan_summary(a, per_item, models, hstats, starts, fam_tab):
     """yugan.csv：每個作答者一列的語感三面向摘要。
 
     模型另附兩個推導的對照：
-      時間 B 題：晚於模型公開才流行的題目（模型確定沒看過）上的 T、S、J——較客觀的「沒看過」。
+      公開後才流行的題目（時間 B 類）上的 T、S、J——較客觀的對照；但不等於模型確定沒接觸過（可能看過前身或原作）。
       seq（敏感度分析）：被指定為「沒看過」時的 T、S、J——量的是指定熟悉度下的行為，不是自我覺知。
     """
     pi = per_item[(per_item["題型"] == "mc") & per_item["human_ref"].fillna("").ne("")]
@@ -378,8 +463,8 @@ def yugan_summary(a, per_item, models, hstats, starts, fam_tab):
             if len(b) and f"{m}_dk_rate" in b:
                 t = 1 - b[f"{m}_dk_rate"].mean()
                 j = b[f"{m}_ref_dk"].mean()
-                r.update({"推導（時間 B 題）：題數": len(b), "推導（時間 B 題）：T": t,
-                          "推導（時間 B 題）：S": j / t if t else float("nan"), "推導（時間 B 題）：J": j})
+                r.update({"推導（公開後才流行的題目）：題數": len(b), "推導（公開後才流行的題目）：T": t,
+                          "推導（公開後才流行的題目）：S": j / t if t else float("nan"), "推導（公開後才流行的題目）：J": j})
         if len(fam_tab):
             x = fam_tab[(fam_tab["作答者"] == m) & (fam_tab["題目"] == "全部") & (fam_tab["熟悉度"] == "沒看過")]
             if len(x):
@@ -417,42 +502,44 @@ def yugan_by_group(a, per_item, models, hstats, key, mech):
                 rows.append({**base, "作答者": "human", **hm})
             for m in models:
                 mm = _model_metrics(m, g)
-                diff = {f"差：{k}": mm[k] - hm[k] for k in mm if k in hm and k != "題數" and mm[k] == mm[k] and hm[k] == hm[k]}
+                num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v == v
+                diff = {f"差：{k}": mm[k] - hm[k] for k in mm if k in hm and k != "題數" and num(mm[k]) and num(hm[k])}
                 rows.append({**base, "作答者": m, **mm, **diff})
     return pd.DataFrame(rows)
 
 
-def inferability_tables(per_item, models, draws=2000, seed=0):
-    """inferability.csv：逐題人類可推導度（原始、收縮、區間）與各模型選社群參照的機率。
-    inferability_corr.csv：模型表現與人類可推導度的 Spearman 相關；區間由後驗抽樣得到（描述用，不報 p 值）。"""
+def inferability_tables(per_item, models, draws=10000, seed=0):
+    """inferability.csv：逐題人類可推導度（原始、收縮、90% 後驗可信區間、先驗強度敏感度）與各模型選社群參照的機率。
+    inferability_corr.csv：模型表現與人類可推導度的 Spearman 相關。區間＝從每題後驗 Beta(α+x, β+n−x)
+    直接抽樣後計算 ρ 的 5–95 百分位；只反映人類可推導度的估計不確定性（不含先驗超參數、模型、題庫抽樣）。"""
     import numpy as np
     pi = per_item[(per_item["題型"] == "mc") & per_item["human_S_shrunk"].notna()].copy()
     cols = ["item_id", "標籤", "題目", "主要技巧", "human_R_n", "human_R_x", "human_R", "human_S_shrunk", "human_S_lo",
-            "human_S_hi", "可推導度", "human_K", "形式透明度", "文化知識依賴"]
+            "human_S_hi", "S_k2", "S_k10", "S_k20", "S_k50", "可推導度", "可推導度可靠度", "human_K", "形式透明度", "文化知識依賴"]
     cols += [c for m in models for c in (f"{m}_acc_majority", f"{m}_ref_dk") if c in pi]
     items = pi[[c for c in cols if c in pi]].sort_values("human_S_shrunk")
     rows = []
     if len(pi) >= 5:
         rng = np.random.default_rng(seed)
-        # 用收縮後的後驗分布抽樣：以後驗平均與區間反推 Beta 參數太繁，直接用動差近似
-        mu = pi["human_S_shrunk"].to_numpy()
-        sd = ((pi["human_S_hi"] - pi["human_S_lo"]) / 3.29).clip(lower=1e-3).to_numpy()
-        k = (mu * (1 - mu) / sd ** 2 - 1).clip(min=2)
-        sims = rng.beta(mu * k, (1 - mu) * k, size=(draws, len(pi)))
+        sims = rng.beta(pi["post_a"].to_numpy(), pi["post_b"].to_numpy(), size=(draws, len(pi)))
         for m in models:
             for metric, label in ((f"{m}_acc_majority", "拿掉不知道時選社群參照"), (f"{m}_ref_dk", "保留不知道時選社群參照")):
                 if metric not in pi:
                     continue
                 y = pi[metric].astype(float)
                 ok = y.notna().to_numpy()
-                if ok.sum() < 5:
+                if ok.sum() < 5 or y[ok].nunique() < 2:
                     continue
                 yr = pd.Series(y[ok].to_numpy()).rank().to_numpy()
-                rhos = [np.corrcoef(pd.Series(s[ok]).rank().to_numpy(), yr)[0, 1] for s in sims]
-                rows.append({"模型": m, "模型指標": label, "題數": int(ok.sum()),
-                             "Spearman（收縮後平均）": pi.loc[ok, "human_S_shrunk"].corr(y[ok], method="spearman"),
-                             "Spearman 90% 區間下限": float(np.nanpercentile(rhos, 5)),
-                             "Spearman 90% 區間上限": float(np.nanpercentile(rhos, 95))})
+                sr = np.argsort(np.argsort(sims[:, ok], axis=1), axis=1).astype(float)
+                rhos = [np.corrcoef(s, yr)[0, 1] for s in sr]
+                r = {"模型": m, "模型指標": label, "題數": int(ok.sum()),
+                     "Spearman（後驗平均）": pi.loc[ok, "human_S_shrunk"].corr(y[ok], method="spearman"),
+                     "Spearman 90% 區間下限": float(np.nanpercentile(rhos, 5)),
+                     "Spearman 90% 區間上限": float(np.nanpercentile(rhos, 95))}
+                for k in (2, 10, 20, 50):
+                    r[f"Spearman（先驗強度 {k}）"] = pi.loc[ok, f"S_k{k}"].corr(y[ok], method="spearman")
+                rows.append(r)
     return items, pd.DataFrame(rows)
 
 
@@ -511,6 +598,25 @@ def seq_table(a, key, hstats, mstats, models):
     return pd.DataFrame(fam_rows)
 
 
+def label_agreement(name, pairs, ordinal=None):
+    """兩位標註者的單一欄位一致度：原始一致率、Cohen's kappa（有序類別用線性加權 kappa）、兩人的類別分布。"""
+    from collections import Counter
+    a = [p[0] for p in pairs]
+    b = [p[1] for p in pairs]
+    n = len(pairs)
+    cats = ordinal if ordinal else sorted(set(a) | set(b))
+    idx = {c: i for i, c in enumerate(cats)}
+    k = len(cats)
+    wgt = (lambda i, j: 1 - abs(i - j) / (k - 1)) if (ordinal and k > 1) else (lambda i, j: float(i == j))
+    po = sum(wgt(idx.get(x, -9), idx.get(y, -9)) if x in idx and y in idx else 0.0 for x, y in pairs) / n
+    pa, pb = Counter(a), Counter(b)
+    pe = sum(wgt(idx[c1], idx[c2]) * pa[c1] / n * pb[c2] / n for c1 in cats for c2 in cats)
+    kappa = (po - pe) / (1 - pe) if pe < 1 else float("nan")
+    return {f"{name}_題數": n, f"{name}_原始一致率": sum(x == y for x, y in pairs) / n,
+            f"{name}_{'加權 kappa' if ordinal else 'kappa'}": kappa,
+            f"{name}_標註者1分布": dict(pa), f"{name}_標註者2分布": dict(pb)}
+
+
 def mechanism_agreement(r1, r2):
     """兩位標註者的一致度：主要技巧用百分比一致與 Cohen's kappa，次要機制用平均 Jaccard。
 
@@ -560,7 +666,9 @@ def main(args):
                                           "形式透明度": r.get("形式透明度", "").strip(),
                                           "文化知識依賴": r.get("文化知識依賴", "").strip(),
                                           "r2_main": r.get("標註者2_主要技巧", "").strip(),
-                                          "r2_sec": split(r.get("標註者2_次要機制", ""))}
+                                          "r2_sec": split(r.get("標註者2_次要機制", "")),
+                                          "r2_trans": r.get("標註者2_形式透明度", "").strip(),
+                                          "r2_cult": r.get("標註者2_文化知識依賴", "").strip()}
 
     hstats = {}
     a = None
@@ -625,6 +733,8 @@ def main(args):
     yg = yugan_by_group(a, per_item, models, hstats, key, mech)
     if len(yg):
         yg.to_csv(os.path.join(args.out, "yugan_by_group.csv"), index=False, encoding="utf-8-sig")
+    if len(per_item.attrs.get("priors", [])):
+        per_item.attrs["priors"].to_csv(os.path.join(args.out, "inferability_prior.csv"), index=False, encoding="utf-8-sig")
     inf_items, inf_corr = inferability_tables(per_item, models)
     if len(inf_items):
         inf_items.to_csv(os.path.join(args.out, "inferability.csv"), index=False, encoding="utf-8-sig")
@@ -686,11 +796,17 @@ def main(args):
         ex = per_item.assign(機制=per_item["item_id"].map(lambda i: labels(i) if i in mech else [])).explode("機制").fillna({"機制": ""})
         group_table("機制", ex).to_csv(os.path.join(args.out, "by_model_mechanism.csv"), index=False, encoding="utf-8-sig")
         rated = {i: v for i, v in mech.items() if v["r2_main"]}
+        agree = {}
         if rated:
             agree = mechanism_agreement({i: (str(key.at[i, "主要技巧"]).strip(), v["次要"]) for i, v in rated.items() if i in key.index},
                                         {i: (v["r2_main"], v["r2_sec"]) for i, v in rated.items() if i in key.index})
+        for fld, r2k, ordinal in (("形式透明度", "r2_trans", ["低", "中", "高"]), ("文化知識依賴", "r2_cult", None)):
+            pairs = [(v[fld], v[r2k]) for v in mech.values() if v.get(fld) and v.get(r2k)]
+            if pairs:
+                agree.update(label_agreement(fld, pairs, ordinal))
+        if agree:
             pd.DataFrame([agree]).to_csv(os.path.join(args.out, "mechanism_agreement.csv"), index=False, encoding="utf-8-sig")
-            print("機制標註一致度：", agree)
+            print("標註一致度：", agree)
 
     if starts:
         # 每個模型各自的時間類別（同一題對不同模型可能分在不同類）

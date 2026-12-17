@@ -73,18 +73,41 @@ print(me.make_messages(tasks[0])[1]['content'])
 """)
 
 code("""
-# 試跑用：前 2 題的各種條件（保留不知道、強迫選、熟悉度）＋第一題填空
-trial_tasks = [t for t in tasks if t['item']['item_id'] in {items[0]['item_id'], items[1]['item_id']}]
-trial_tasks += [t for t in tasks if t['condition'] == 'text'][:1]
+# 正式施測前的完整試跑：5 題選擇題（含文字遊戲、典故、語感反轉、動漫空耳）＋1 題填空，
+# 所有條件都跑（保留／拿掉不知道、熟悉度、seq、背景提示若有），並存下原始機率供人工核對。
+PILOT = ['M003', 'W002', 'M042', 'M062', 'M022', 'M030']
+trial_tasks = [t for t in tasks if t['item']['item_id'] in PILOT]
+print('試跑提問數：', len(trial_tasks))
 
 def trial(backend):
-    \"\"\"先跑少量題目，印出原始輸出，確認格式正常再全部跑。\"\"\"
+    \"\"\"跑試跑題目，檢查三件事：①選項字母的 token 對應 ②letter_mass 接近 1 ③每種條件的提示與機率都合理。
+    原始資料存到雲端硬碟 pilot_<模型>.json 與 results/env_<模型>.json，跑正式施測前請人工看過。\"\"\"
+    import json, pandas as pd
     if os.path.exists(TRIAL):
         os.remove(TRIAL)
     me.run(backend, trial_tasks, TRIAL, progress=False)
-    import pandas as pd
     df = pd.read_csv(TRIAL)
     display(df[['condition', 'item_id', 'rotation', 'raw_output', 'chosen_option', 'letter_mass', 'error']])
+    low = df[pd.to_numeric(df['letter_mass'], errors='coerce') < 0.3]
+    print('letter_mass < 0.3 的提問數：', len(low), '（應為 0；不是 0 就先回報）')
+    if hasattr(backend, 'inspect'):
+        os.makedirs(f'{WORK}/results', exist_ok=True)
+        env = backend.env_info()
+        json.dump(env, open(f'{WORK}/results/env_{backend.label}.json', 'w'), ensure_ascii=False, indent=1)
+        print('版本紀錄：', env)
+        detail = {}
+        for cond in ['dk', 'forced', 'fam', 'seq:沒看過', 'seq:看過也懂', 'bg_dk']:
+            t = next((x for x in trial_tasks if x['condition'] == cond), None)
+            if t is None:
+                continue
+            info = backend.inspect(me.make_messages(t), len(t['options']))
+            info['options'] = t['options']
+            detail[f"{t['item']['item_id']}|{cond}"] = info
+            print('\\n===', t['item']['item_id'], cond, '===')
+            print('提示結尾：', repr(info['prompt_tail'][-120:]))
+            print('下一個字前 10 名：', info['top_next_tokens'])
+            print('選項字母機率（正規化）：', dict(zip(t['options'], info['letter_norm_prob'].values())) if info['letter_norm_prob'] else None)
+        json.dump(detail, open(f'{WORK}/pilot_{backend.label}.json', 'w'), ensure_ascii=False, indent=1)
 
 def free(backend):
     \"\"\"跑完開源模型後釋放 GPU 記憶體。\"\"\"
@@ -96,7 +119,13 @@ def free(backend):
 md("""
 ## 2. 開源模型（需要 T4 GPU）
 
-`letter_mass` 是模型下一個字落在選項字母上的機率總和，正常應接近 1；如果很低（例如 0.3 以下），代表模型想說別的，先回報再繼續。
+每個模型先跑 `trial`（約 100 次提問，1–2 分鐘），確認以下三點再跑正式施測：
+
+1. 載入時沒有出現「找不到單一 token 的選項字母」的錯誤（程式會自動檢查，找不到就停）。
+2. `letter_mass`（下一個字落在選項字母上的機率總和）都接近 1；低於 0.3 代表模型想說別的。
+3. 各條件的「提示結尾」都停在模型該回答的位置，「下一個字前 10 名」大多是選項字母。
+
+試跑的原始機率存在雲端硬碟 `pilot_<模型>.json`，模型版本、套件版本、精度、字母 token id 存在 `results/env_<模型>.json`（報告的方法一節要用）。
 """)
 code("""
 qwen = me.HFBackend('qwen2.5-3b', 'Qwen/Qwen2.5-3B-Instruct')

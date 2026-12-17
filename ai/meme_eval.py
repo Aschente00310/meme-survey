@@ -254,6 +254,40 @@ class HFBackend(Backend):
                 if len(enc) == 1:
                     ids.add(enc[0])
             self.letter_ids[L] = sorted(ids)
+        missing = [L for L in LETTERS if not self.letter_ids[L]]
+        if missing:
+            raise ValueError(f"{model_id} 的 tokenizer 找不到單一 token 的選項字母：{missing}；"
+                             "不能用下一個字的機率計分，需改選項標記或改用整段序列評分。")
+        self.load_in_4bit = load_in_4bit
+
+    def env_info(self):
+        """可重現性紀錄：模型與 tokenizer 版本、套件版本、精度、選項字母的 token id、對話模板雜湊。"""
+        import hashlib
+        import transformers
+        tmpl = self.tok.chat_template or ""
+        return {"label": self.label, "model_id": self.model_id,
+                "model_revision": getattr(self.model.config, "_commit_hash", None),
+                "tokenizer_class": type(self.tok).__name__,
+                "transformers": transformers.__version__, "torch": self.torch.__version__,
+                "precision": "4-bit（bitsandbytes，fp16 計算）" if self.load_in_4bit else "fp16",
+                "device": str(self.model.device), "letter_token_ids": self.letter_ids,
+                "chat_template_sha1": hashlib.sha1(tmpl.encode()).hexdigest() if tmpl else None,
+                "prompt_version": PROMPT_VERSION}
+
+    def inspect(self, messages, n_options, top_k=10):
+        """試跑用：回傳模型實際收到的提示結尾、下一個字的前 k 名，以及各選項字母的原始機率與正規化機率。"""
+        ids = self._prompt_ids(messages)
+        with self.torch.no_grad():
+            logits = self.model(ids).logits[0, -1].float()
+        p = self.torch.softmax(logits, dim=-1)
+        top = self.torch.topk(p, top_k)
+        raw = {L: float(p[self.letter_ids[L]].sum()) for L in LETTERS[:n_options]}
+        mass = sum(raw.values())
+        return {"prompt_tail": self.tok.decode(ids[0, -40:]),
+                "last_token_ids": ids[0, -5:].tolist(),
+                "top_next_tokens": [(self.tok.decode([int(i)]), int(i), round(float(v), 4)) for v, i in zip(top.values, top.indices)],
+                "letter_raw_prob": {L: round(v, 5) for L, v in raw.items()}, "letter_mass": round(mass, 5),
+                "letter_norm_prob": {L: round(v / mass, 4) for L, v in raw.items()} if mass else None}
 
     def _prompt_ids(self, messages):
         text = self.tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
