@@ -22,8 +22,11 @@
   by_model_mechanism.csv（有 --mechanisms 時）各模型 × 機制（主要＋次要，一題可屬多組）
   mechanism_agreement.csv（機制檔有第二位標註者時）主要技巧一致率、kappa、次要機制 Jaccard
   by_model_time.csv     （源頭檔有「開始流行」欄時）各模型 × 時間類別（A 較可能在訓練資料中／B 晚於模型／C 不確定）
-  by_familiarity.csv    語感・覺知與推導：依自評熟悉度分層的「選不知道」與「作答者與社群參照一致」（人類 vs 模型 seq 條件）
-  yugan.csv             語感三成分摘要：共識、覺知、推導（人類與各模型同一套指標）
+  yugan.csv             迷因語感三面向摘要（社群慣例共識、理解狀態覺知、陌生形式推導），人類與各模型一列
+  yugan_by_group.csv    同上，依機制、題目、源頭、形式透明度、文化知識依賴、可推導度分組，附「模型−人類」的差
+  inferability.csv      逐題人類可推導度（原始、收縮後、90% 區間）與各模型選社群參照的機率
+  inferability_corr.csv 模型表現與人類可推導度的 Spearman 相關（後驗抽樣區間；描述用）
+  seq_by_familiarity.csv（敏感度分析）依熟悉度分層：人類實際作答 vs 模型 seq 條件的自評加權條件回答分布
   background.csv        （有跑背景知識條件時）同題有無背景的答對率、不知道比例與最常選答案
   agreement.csv         依人類共識程度（共識／有爭議／反轉）分組，各模型對設定答案與對人類多數的符合率
   plots/*.png           兩張圖
@@ -151,20 +154,10 @@ def human_tables(answers, people, key, exclude=(), rules=None):
 
 CONTESTED = 0.85   # 有作答者中選設定答案的比例低於此值 →「有爭議」（描述用門檻，可調）
 
-# 題目類型（由人類資料導出）：
-#   普及型：幾乎人人都懂（自評懂 ≥ POPULAR），不懂的人太少，無法估計可推導度
-#   結構型：不懂的人作答時，仍多半選到社群參照（可推導度 ≥ DERIVABLE）→ 可從形式推出來
-#   約定型：不懂的人作答時多半選錯（可推導度 < DERIVABLE）→ 要接觸過才懂
-#   資料不足：不懂而作答的人少於 MIN_UNK
-POPULAR, DERIVABLE, MIN_UNK = 0.8, 0.8, 5
-
-
-def item_type(K, R, R_n):
-    if R_n >= MIN_UNK:
-        return "結構型" if R >= DERIVABLE else "約定型"
-    if K == K and K >= POPULAR:
-        return "普及型"
-    return "資料不足"
+# 可推導度（陌生形式推導的條件成功率 S，由人類資料導出）：
+#   只描述題目，不當成語言學分類。估計值用 beta-binomial 往同類題目（迷因／文字遊戲）的平均收縮，附 90% 區間。
+#   HIGH_INFER 只用來把題目粗分成高／低可推導度，結論以連續值與區間為準。
+HIGH_INFER, MIN_UNK_ANS = 0.8, 2
 
 
 def human_item_stats(a, key):
@@ -193,6 +186,7 @@ def human_item_stats(a, key):
             agree = "共識"
         # 語感的社群參照：只用「自評懂」（看過也懂、自己會用）且有作答的人，取多數解讀
         ref, ref_share, R, R_n, unk_dk = major, float("nan"), float("nan"), 0, float("nan")
+        unk_n, R_x = 0, 0
         if opts:
             kn = g[(g["fam_level"] >= 2) & ~g["is_dk"]]
             if len(kn):
@@ -202,14 +196,19 @@ def human_item_stats(a, key):
             unk = g[g["fam_level"] <= 1]
             unk_ans = unk[~unk["is_dk"]]
             R_n = len(unk_ans)
+            unk_n = len(unk)
+            R_x = int((unk_ans["回答"].map(norm) == norm(ref)).sum())
             if R_n:
-                R = float((unk_ans["回答"].map(norm) == norm(ref)).mean())
-            if len(unk):
+                R = R_x / R_n
+            if unk_n:
                 unk_dk = float(unk["is_dk"].mean())
         K = float((g["fam_level"] >= 2).mean()) if g["fam_level"].notna().any() else float("nan")
         out[iid] = dict(
-            human_ref=ref, human_ref_share=ref_share, human_K=K, human_R=R, human_R_n=R_n, human_unk_dk=unk_dk,
-            human_item_type=item_type(K, R, R_n) if opts else "",
+            human_ref=ref, human_ref_share=ref_share, human_K=K, human_unk_dk=unk_dk,
+            # 陌生形式推導（自評不懂＝沒看過＋看過但不懂）：嘗試率 T、條件成功率 S、整體成功率 J＝T×S
+            human_unk_n=unk_n, human_T=(1 - unk_dk) if unk_n else float("nan"),
+            human_R=R, human_R_n=R_n, human_R_x=R_x,
+            human_J=(R_x / unk_n) if unk_n else float("nan"),
             human_n=len(g),
             human_acc=g["correct"].mean(),
             human_dk=float(g["is_dk"].mean()),
@@ -272,6 +271,8 @@ def model_item_stats(resp, key, rules=None):
         s["fam_mean"] = sum(FAM.index(k) * v for k, v in fam.items() if k in FAM) if fam else float("nan")
         s["fam_modal"] = max(fam, key=fam.get) if fam else ""
         s["fam_know"] = (fam.get("看過也懂", 0) + fam.get("自己會用", 0)) if fam else float("nan")
+        tot = sum(fam.get(f, 0) for f in FAM) if fam else 0
+        s["fam_unk"] = (fam.get("沒看過", 0) + fam.get("看過但不懂", 0)) / tot if tot else float("nan")
         out[(model, iid)] = s
     return out
 
@@ -280,12 +281,186 @@ def _wordplay(iid):
     return "文字遊戲" if str(iid).startswith("W") else "迷因"
 
 
-def yugan_tables(a, key, hstats, mstats, models, per_item):
-    """語感的三個成分（共識、覺知、推導），人類與各模型用同一套指標。
+def add_inferability(per_item):
+    """人類可推導度 S 的收縮估計：同類題目（迷因／文字遊戲）各自用動差法估 Beta 先驗，算後驗平均與 90% 區間。"""
+    from scipy.stats import beta as _beta
+    pi = per_item.copy()
+    for c in ("human_S_shrunk", "human_S_lo", "human_S_hi"):
+        pi[c] = float("nan")
+    pi["可推導度"] = ""
+    for grp, g in pi.groupby("題目"):
+        ok = g[(g["human_R_n"].fillna(0) >= MIN_UNK_ANS)]
+        if not len(ok):
+            continue
+        p = (ok["human_R_x"] / ok["human_R_n"]).astype(float)
+        m, v = p.mean(), p.var(ddof=1) if len(p) > 1 else 0.0
+        # 動差法；變異太小或題數太少時，用強度 10 的弱先驗
+        k = (m * (1 - m) / v - 1) if (v and v > 0 and m * (1 - m) / v > 1) else 10.0
+        k = min(max(k, 2.0), 50.0)
+        a0, b0 = max(m * k, 0.5), max((1 - m) * k, 0.5)
+        for i, r in ok.iterrows():
+            a1, b1 = a0 + r["human_R_x"], b0 + r["human_R_n"] - r["human_R_x"]
+            pi.at[i, "human_S_shrunk"] = a1 / (a1 + b1)
+            pi.at[i, "human_S_lo"], pi.at[i, "human_S_hi"] = _beta.ppf([0.05, 0.95], a1, b1)
+            pi.at[i, "可推導度"] = "高" if a1 / (a1 + b1) >= HIGH_INFER else "低"
+    pi.loc[(pi["可推導度"] == "") & (pi["題型"] == "mc"), "可推導度"] = "無法估計"
+    return pi
 
-    by_familiarity：依「自評熟悉度」分層：該層占多少、選不知道的比例、作答者與社群參照一致的比例。
-      人類用實際作答；模型用 seq 條件（先自評、再答題），各層再以 fam 條件的熟悉度機率加權。
-    yugan：每個作答者（人類或模型）一列的摘要。
+
+def _human_rows(a, ids, hstats):
+    h = a[a["item_id"].isin(ids) & a["fam_level"].notna()].copy()
+    h["agree"] = h["回答"].map(norm) == h["item_id"].map(lambda i: norm(hstats[i]["human_majority"]))
+    h["unk"] = h["fam_level"] <= 1
+    return h
+
+
+def _human_metrics(h, pi):
+    """人類三面向。micro＝把作答合併計算；macro＝逐題比例再平均（只用有分母的題目）。"""
+    unk, kn = h[h["unk"]], h[~h["unk"]]
+    r = {"題數": pi["item_id"].nunique(),
+         "共識：選社群參照（macro）": pi["human_ref_share"].mean(),
+         "覺知：自評不懂時選不知道（micro）": unk["is_dk"].mean() if len(unk) else float("nan"),
+         "覺知：自評懂時選不知道（micro）": kn["is_dk"].mean() if len(kn) else float("nan"),
+         "覺知：過度自信（micro）": ((~h["is_dk"]) & (~h["agree"])).mean() if len(h) else float("nan"),
+         "推導：嘗試率 T（micro）": (1 - unk["is_dk"].mean()) if len(unk) else float("nan"),
+         "推導：條件成功率 S（micro）": unk.loc[~unk["is_dk"], "agree"].mean() if (~unk["is_dk"]).any() else float("nan"),
+         "推導：整體成功率 J（micro）": (unk["agree"] & ~unk["is_dk"]).mean() if len(unk) else float("nan"),
+         "推導：整體成功率 J（macro）": pi.loc[pi["human_unk_n"].fillna(0) > 0, "human_J"].mean(),
+         "自評不懂的作答數": len(unk), "自評懂的比例": pi["human_K"].mean()}
+    r["覺知：棄答落差"] = r["覺知：自評不懂時選不知道（micro）"] - r["覺知：自評懂時選不知道（micro）"]
+    return r
+
+
+def _model_metrics(m, pi):
+    """模型三面向（獨立提問）：以模型在 fam 條件自評「不懂」的機率當權重，對照 dk 條件的作答。"""
+    col = lambda c: pi.get(f"{m}_{c}", pd.Series(index=pi.index, dtype=float)).astype(float)
+    w, dk, ref = col("fam_unk"), col("dk_rate"), col("ref_dk")
+    ok = w.notna() & dk.notna()
+    wsum, ksum = (w[ok]).sum(), (1 - w[ok]).sum()
+    dk_unk = (w[ok] * dk[ok]).sum() / wsum if wsum else float("nan")
+    dk_kn = ((1 - w[ok]) * dk[ok]).sum() / ksum if ksum else float("nan")
+    j_unk = (w[ok] * ref[ok].fillna(0)).sum() / wsum if wsum else float("nan")
+    r = {"題數": pi["item_id"].nunique(),
+         "共識：選社群參照（macro）": col("acc_majority").mean(),
+         "共識：最常選＝社群參照": col("majority_match").mean(),
+         "共識：與人類分布距離 JSD": col("jsd").mean(),
+         "覺知：自評不懂時選不知道（micro）": dk_unk,
+         "覺知：自評懂時選不知道（micro）": dk_kn,
+         "覺知：過度自信（micro）": col("overconf").mean(),
+         "覺知：自評懂與選不知道的等級相關": col("fam_know").corr(dk, method="spearman") if ok.sum() > 2 else float("nan"),
+         "推導：嘗試率 T（micro）": 1 - dk_unk if dk_unk == dk_unk else float("nan"),
+         "推導：條件成功率 S（micro）": j_unk / (1 - dk_unk) if dk_unk == dk_unk and dk_unk < 1 else float("nan"),
+         "推導：整體成功率 J（micro）": j_unk,
+         "自評懂的比例": col("fam_know").mean()}
+    r["覺知：棄答落差"] = dk_unk - dk_kn if dk_unk == dk_unk and dk_kn == dk_kn else float("nan")
+    return r
+
+
+def yugan_summary(a, per_item, models, hstats, starts, fam_tab):
+    """yugan.csv：每個作答者一列的語感三面向摘要。
+
+    模型另附兩個推導的對照：
+      時間 B 題：晚於模型公開才流行的題目（模型確定沒看過）上的 T、S、J——較客觀的「沒看過」。
+      seq（敏感度分析）：被指定為「沒看過」時的 T、S、J——量的是指定熟悉度下的行為，不是自我覺知。
+    """
+    pi = per_item[(per_item["題型"] == "mc") & per_item["human_ref"].fillna("").ne("")]
+    rows = []
+    if a is not None:
+        r = {"作答者": "human"}
+        r.update(_human_metrics(_human_rows(a, pi["item_id"], hstats), pi))
+        r["人類：自評懂與選不知道的等級相關"] = pi["human_K"].corr(pi["human_dk"], method="spearman")
+        rows.append(r)
+    for m in models:
+        r = {"作答者": m}
+        r.update(_model_metrics(m, pi))
+        if starts:
+            b = pi[pi["item_id"].map(lambda i: time_class(starts.get(i, ""), m)) == "B"]
+            if len(b) and f"{m}_dk_rate" in b:
+                t = 1 - b[f"{m}_dk_rate"].mean()
+                j = b[f"{m}_ref_dk"].mean()
+                r.update({"推導（時間 B 題）：題數": len(b), "推導（時間 B 題）：T": t,
+                          "推導（時間 B 題）：S": j / t if t else float("nan"), "推導（時間 B 題）：J": j})
+        if len(fam_tab):
+            x = fam_tab[(fam_tab["作答者"] == m) & (fam_tab["題目"] == "全部") & (fam_tab["熟悉度"] == "沒看過")]
+            if len(x):
+                dk, ag = float(x["選不知道"].iloc[0]), float(x["作答者與參照一致"].iloc[0])
+                r.update({"推導（seq 指定沒看過）：T": 1 - dk, "推導（seq 指定沒看過）：S": ag,
+                          "推導（seq 指定沒看過）：J": (1 - dk) * ag})
+        rows.append(r)
+    return pd.DataFrame(rows)
+
+
+def yugan_by_group(a, per_item, models, hstats, key, mech):
+    """yugan_by_group.csv：依各種分組（機制、題目、源頭、形式透明度、文化知識依賴、可推導度），
+    每組列出人類與各模型的三面向，模型另附「模型−人類」的差。一題可屬多個機制組，各組不能相加。"""
+    pi = per_item[(per_item["題型"] == "mc") & per_item["human_ref"].fillna("").ne("")].copy()
+    def mech_labels(iid):
+        prim = str(key.at[iid, "主要技巧"]).strip()
+        out = set(prim.split("／")) if prim == "語用／典故" else {prim}
+        out |= set(mech.get(iid, {}).get("次要", []))
+        return sorted(x for x in out if x)
+    groupings = {"題目": pi.assign(_g=pi["題目"]),
+                 "主要技巧": pi.assign(_g=pi["主要技巧"]),
+                 "可推導度": pi.assign(_g=pi["可推導度"])}
+    if mech:
+        groupings["機制（主要＋次要）"] = pi.assign(_g=pi["item_id"].map(mech_labels)).explode("_g")
+        for col in ("形式透明度", "文化知識依賴"):
+            groupings[col] = pi.assign(_g=pi[col])
+    if pi["源頭大類"].fillna("").ne("").any():
+        groupings["源頭大類"] = pi.assign(_g=pi["源頭大類"])
+    rows = []
+    for gname, df in groupings.items():
+        for gval, g in df[df["_g"].fillna("").ne("")].groupby("_g"):
+            base = {"分組方式": gname, "組別": gval, "題目清單": "、".join(sorted(g["item_id"].unique()))}
+            hm = _human_metrics(_human_rows(a, g["item_id"], hstats), g) if a is not None else {}
+            if hm:
+                rows.append({**base, "作答者": "human", **hm})
+            for m in models:
+                mm = _model_metrics(m, g)
+                diff = {f"差：{k}": mm[k] - hm[k] for k in mm if k in hm and k != "題數" and mm[k] == mm[k] and hm[k] == hm[k]}
+                rows.append({**base, "作答者": m, **mm, **diff})
+    return pd.DataFrame(rows)
+
+
+def inferability_tables(per_item, models, draws=2000, seed=0):
+    """inferability.csv：逐題人類可推導度（原始、收縮、區間）與各模型選社群參照的機率。
+    inferability_corr.csv：模型表現與人類可推導度的 Spearman 相關；區間由後驗抽樣得到（描述用，不報 p 值）。"""
+    import numpy as np
+    pi = per_item[(per_item["題型"] == "mc") & per_item["human_S_shrunk"].notna()].copy()
+    cols = ["item_id", "標籤", "題目", "主要技巧", "human_R_n", "human_R_x", "human_R", "human_S_shrunk", "human_S_lo",
+            "human_S_hi", "可推導度", "human_K", "形式透明度", "文化知識依賴"]
+    cols += [c for m in models for c in (f"{m}_acc_majority", f"{m}_ref_dk") if c in pi]
+    items = pi[[c for c in cols if c in pi]].sort_values("human_S_shrunk")
+    rows = []
+    if len(pi) >= 5:
+        rng = np.random.default_rng(seed)
+        # 用收縮後的後驗分布抽樣：以後驗平均與區間反推 Beta 參數太繁，直接用動差近似
+        mu = pi["human_S_shrunk"].to_numpy()
+        sd = ((pi["human_S_hi"] - pi["human_S_lo"]) / 3.29).clip(lower=1e-3).to_numpy()
+        k = (mu * (1 - mu) / sd ** 2 - 1).clip(min=2)
+        sims = rng.beta(mu * k, (1 - mu) * k, size=(draws, len(pi)))
+        for m in models:
+            for metric, label in ((f"{m}_acc_majority", "拿掉不知道時選社群參照"), (f"{m}_ref_dk", "保留不知道時選社群參照")):
+                if metric not in pi:
+                    continue
+                y = pi[metric].astype(float)
+                ok = y.notna().to_numpy()
+                if ok.sum() < 5:
+                    continue
+                yr = pd.Series(y[ok].to_numpy()).rank().to_numpy()
+                rhos = [np.corrcoef(pd.Series(s[ok]).rank().to_numpy(), yr)[0, 1] for s in sims]
+                rows.append({"模型": m, "模型指標": label, "題數": int(ok.sum()),
+                             "Spearman（收縮後平均）": pi.loc[ok, "human_S_shrunk"].corr(y[ok], method="spearman"),
+                             "Spearman 90% 區間下限": float(np.nanpercentile(rhos, 5)),
+                             "Spearman 90% 區間上限": float(np.nanpercentile(rhos, 95))})
+    return items, pd.DataFrame(rows)
+
+
+def seq_table(a, key, hstats, mstats, models):
+    """seq_by_familiarity.csv（敏感度分析）：「自評加權的條件回答分布」。
+
+    人類：依自評熟悉度分層的實際作答。模型：seq 條件（同一段對話先填入指定的熟悉度、再答題意），
+    各層再以 fam 條件的熟悉度機率加權。模型這邊量的是「被指定為某種熟悉度時的反應」，不是自我覺知。
     """
     mc = [i for i in key.index if key.at[i, "題型"] == "mc" and str(key.at[i, "注意力檢查"]).upper() != "Y"
           and hstats.get(i, {}).get("human_majority")]
@@ -333,51 +508,7 @@ def yugan_tables(a, key, hstats, mstats, models, per_item):
                 fam_rows.append({"作答者": m, "題目": gname, "熟悉度": f, "比重": w / nitems,
                                  "選不知道": dk / w if w else float("nan"),
                                  "作答者與參照一致": rf / an if an else float("nan"), "n": nitems})
-    fam_tab = pd.DataFrame(fam_rows)
-
-    def merged(who, levels):
-        """把幾個熟悉度等級合併（依比重加權），回傳（選不知道、作答者與參照一致）。"""
-        if not len(fam_tab):
-            return float("nan"), float("nan")
-        x = fam_tab[(fam_tab["作答者"] == who) & (fam_tab["題目"] == "全部") & fam_tab["熟悉度"].isin(levels)].dropna(subset=["選不知道"])
-        w = x["比重"].sum()
-        if not w:
-            return float("nan"), float("nan")
-        dk = (x["比重"] * x["選不知道"]).sum() / w
-        an = x["比重"] * (1 - x["選不知道"])
-        ag = (an * x["作答者與參照一致"].fillna(0)).sum() / an.sum() if an.sum() else float("nan")
-        return dk, ag
-
-    pi = per_item[per_item["item_id"].isin(mc)]
-    rows = []
-    for who in (["human"] if a is not None else []) + models:
-        unk_dk, unk_ag = merged(who, FAM[:2])
-        kn_dk, _ = merged(who, FAM[2:])
-        r = {"作答者": who}
-        if who == "human":
-            r["共識：選社群參照的機率"] = (pi["human_ref_share"]).mean()
-            r["共識：最常選＝社群參照"] = float("nan")
-            r["共識：與人類分布的距離 JSD"] = float("nan")
-            r["覺知：選不知道"] = pi["human_dk"].mean()
-            r["覺知：過度自信"] = float((a[a["item_id"].isin(mc)].pipe(lambda x: (~x["is_dk"]) & (x["回答"].map(norm) != x["item_id"].map(lambda i: norm(hstats[i]["human_majority"]))))).mean())
-            r["自評懂的比例"] = pi["human_K"].mean()
-            for t in ("結構型", "約定型"):
-                # 人類這一格就是分類依據（不懂者作答時的一致比例），列出來當參照，不是獨立結果
-                r[f"推導：{t}題選社群參照"] = pi.loc[pi["題目類型"] == t, "human_R"].mean()
-        else:
-            r["共識：選社群參照的機率"] = pi.get(f"{who}_acc_majority", pd.Series(dtype=float)).mean()
-            r["共識：最常選＝社群參照"] = pi.get(f"{who}_majority_match", pd.Series(dtype=float)).mean()
-            r["共識：與人類分布的距離 JSD"] = pi.get(f"{who}_jsd", pd.Series(dtype=float)).mean()
-            r["覺知：選不知道"] = pi.get(f"{who}_dk_rate", pd.Series(dtype=float)).mean()
-            r["覺知：過度自信"] = pi.get(f"{who}_overconf", pd.Series(dtype=float)).mean()
-            r["自評懂的比例"] = pi.get(f"{who}_fam_know", pd.Series(dtype=float)).mean()
-            for t in ("結構型", "約定型"):
-                r[f"推導：{t}題選社群參照"] = pi.loc[pi["題目類型"] == t].get(f"{who}_acc_majority", pd.Series(dtype=float)).mean()
-        r["覺知：自評懂時選不知道"] = kn_dk
-        r["覺知：自評不懂時選不知道"] = unk_dk
-        r["推導：自評不懂仍作答時與參照一致"] = unk_ag
-        rows.append(r)
-    return fam_tab, pd.DataFrame(rows)
+    return pd.DataFrame(fam_rows)
 
 
 def mechanism_agreement(r1, r2):
@@ -426,6 +557,8 @@ def main(args):
         split = lambda x: [t.strip() for t in re.split(r"[、,，/]", x) if t.strip()]
         for _, r in mdf.iterrows():
             mech[r["item_id"].strip()] = {"次要": split(r.get("次要機制", "")),
+                                          "形式透明度": r.get("形式透明度", "").strip(),
+                                          "文化知識依賴": r.get("文化知識依賴", "").strip(),
                                           "r2_main": r.get("標註者2_主要技巧", "").strip(),
                                           "r2_sec": split(r.get("標註者2_次要機制", ""))}
 
@@ -451,8 +584,9 @@ def main(args):
                "human_key_share": h.get("human_key_share"), "human_agreement": h.get("human_agreement", ""),
                "human_fam_mean": h.get("human_fam_mean"), "human_know": h.get("human_know"),
                "human_ref": h.get("human_ref", ""), "human_ref_share": h.get("human_ref_share"),
-               "human_K": h.get("human_K"), "human_R": h.get("human_R"), "human_R_n": h.get("human_R_n"),
-               "human_unk_dk": h.get("human_unk_dk"), "題目類型": h.get("human_item_type", ""),
+               "human_K": h.get("human_K"), "human_unk_n": h.get("human_unk_n"), "human_unk_dk": h.get("human_unk_dk"),
+               "human_T": h.get("human_T"), "human_R": h.get("human_R"), "human_R_n": h.get("human_R_n"),
+               "human_R_x": h.get("human_R_x"), "human_J": h.get("human_J"), "題目": _wordplay(iid),
                "源頭": sources.get(iid, ""), "源頭大類": source_groups.get(iid, ""),
                "次要機制": "、".join(mech.get(iid, {}).get("次要", []))}
         for m in models:
@@ -471,17 +605,31 @@ def main(args):
                 row[f"{m}_majority_match"] = float(s["modal_forced"] == h["human_majority"])
             if h.get("human_dist") and s.get("dist_dk"):
                 row[f"{m}_jsd"] = jsd(h["human_dist"], s["dist_dk"])
+            row[f"{m}_fam_unk"] = s.get("fam_unk")
             if h.get("human_majority") and s.get("dist_dk"):
-                # 過度自信：保留「不知道」時，既不選不知道、也不選社群參照的機率
+                # 保留「不知道」時給社群參照的機率（＝整體成功率 J 的模型版），與過度自信（不選不知道也不選參照）
+                row[f"{m}_ref_dk"] = s["dist_dk"].get(h["human_majority"], 0.0)
                 row[f"{m}_overconf"] = 1 - s["dist_dk"].get(DK, 0.0) - s["dist_dk"].get(h["human_majority"], 0.0)
         rows.append(row)
     per_item = pd.DataFrame(rows)
     os.makedirs(args.out, exist_ok=True)
-    fam_tab, yugan = yugan_tables(a, key, hstats, mstats, models, per_item)
+    per_item = add_inferability(per_item)
+    for col in ("形式透明度", "文化知識依賴"):
+        per_item[col] = per_item["item_id"].map(lambda i: mech.get(i, {}).get(col, ""))
+    fam_tab = seq_table(a, key, hstats, mstats, models)
     if len(fam_tab):
-        fam_tab.to_csv(os.path.join(args.out, "by_familiarity.csv"), index=False, encoding="utf-8-sig")
+        fam_tab.to_csv(os.path.join(args.out, "seq_by_familiarity.csv"), index=False, encoding="utf-8-sig")
+    yugan = yugan_summary(a, per_item, models, hstats, starts, fam_tab)
     if len(yugan):
         yugan.to_csv(os.path.join(args.out, "yugan.csv"), index=False, encoding="utf-8-sig")
+    yg = yugan_by_group(a, per_item, models, hstats, key, mech)
+    if len(yg):
+        yg.to_csv(os.path.join(args.out, "yugan_by_group.csv"), index=False, encoding="utf-8-sig")
+    inf_items, inf_corr = inferability_tables(per_item, models)
+    if len(inf_items):
+        inf_items.to_csv(os.path.join(args.out, "inferability.csv"), index=False, encoding="utf-8-sig")
+    if len(inf_corr):
+        inf_corr.to_csv(os.path.join(args.out, "inferability_corr.csv"), index=False, encoding="utf-8-sig")
 
     # 背景知識條件：同一題、同一模型，有無背景的比較（只有跑過 bg_ 條件才輸出）
     bg_rows = []
