@@ -479,10 +479,14 @@ def yugan_by_group(a, per_item, models, hstats, key, mech):
     """yugan_by_group.csv：依各種分組（機制、題目、源頭、形式透明度、文化知識依賴、可推導度），
     每組列出人類與各模型的三面向，模型另附「模型−人類」的差。一題可屬多個機制組，各組不能相加。"""
     pi = per_item[(per_item["題型"] == "mc") & per_item["human_ref"].fillna("").ne("")].copy()
+    prim_map = dict(zip(pi["item_id"], pi["主要技巧"]))     # per_item 的主要技巧已套用最終標註
+
     def mech_labels(iid):
-        prim = str(key.at[iid, "主要技巧"]).strip()
+        prim = prim_map.get(iid, "")
         out = set(prim.split("／")) if prim == "語用／典故" else {prim}
-        out |= set(mech.get(iid, {}).get("次要", []))
+        v = mech.get(iid, {})
+        sec = v["final_sec"] if v.get("final_sec") is not None else v.get("次要", [])
+        out |= {"斷句／字序重組" if x == "斷句／重新分析" else x for x in sec}
         return sorted(x for x in out if x)
     groupings = {"題目": pi.assign(_g=pi["題目"]),
                  "主要技巧": pi.assign(_g=pi["主要技巧"]),
@@ -663,13 +667,30 @@ def main(args):
         split = lambda x: [t.strip() for t in re.split(r"[、,，/]", x) if t.strip()]
         for _, r in mdf.iterrows():
             mech[r["item_id"].strip()] = {"次要": split(r.get("次要機制", "")),
-                                          "形式透明度": r.get("形式透明度", "").strip(),
-                                          "文化知識依賴": r.get("文化知識依賴", "").strip(),
+                                          # 分析用：有協商後的「最終」欄就用最終值，否則用標註者1
+                                          "形式透明度": (r.get("最終形式透明度", "") or r.get("形式透明度", "")).strip(),
+                                          "文化知識依賴": (r.get("最終文化知識依賴", "") or r.get("文化知識依賴", "")).strip(),
+                                          "final_main": r.get("最終主要技巧", "").strip(),
+                                          "a1_new": r.get("標註者1_主要技巧_新方案", "").strip(),
+                                          "final_sec": split(r.get("最終次要機制", "")) if r.get("最終主要技巧", "").strip() else None,
                                           "r2_main": r.get("標註者2_主要技巧", "").strip(),
                                           "r2_sec": split(r.get("標註者2_次要機制", "")),
                                           "r2_main_raw": r.get("標註者2_主要技巧_原始", "").strip(),
                                           "r2_trans": r.get("標註者2_形式透明度", "").strip(),
                                           "r2_cult": r.get("標註者2_文化知識依賴", "").strip()}
+
+    RENAME = {"斷句／重新分析": "斷句／字序重組"}      # 標註規則 v2 的類別名稱
+
+    def prim_of(iid):
+        """分析用的主要技巧：協商後的最終值 → 標註者1 依 v2 規則換算的值 → 題庫原本的主要技巧。"""
+        v = mech.get(iid, {})
+        p = v.get("final_main") or v.get("a1_new") or str(key.at[iid, "主要技巧"]).strip()
+        return RENAME.get(p, p)
+
+    def sec_of(iid):
+        v = mech.get(iid, {})
+        sec = v["final_sec"] if v.get("final_sec") is not None else v.get("次要", [])
+        return [RENAME.get(x, x) for x in sec]
 
     hstats = {}
     a = None
@@ -687,7 +708,7 @@ def main(args):
             continue
         h = hstats.get(iid, {})
         row = {"item_id": iid, "標籤": key.at[iid, "標籤"], "類型": key.at[iid, "類型"],
-               "主要技巧": key.at[iid, "主要技巧"], "題型": key.at[iid, "題型"], "正確答案": key.at[iid, "正確答案"],
+               "主要技巧": prim_of(iid), "題型": key.at[iid, "題型"], "正確答案": key.at[iid, "正確答案"],
                "human_n": h.get("human_n", 0), "human_acc": h.get("human_acc"), "human_dk": h.get("human_dk"),
                "human_majority": h.get("human_majority", ""), "human_major_share": h.get("human_major_share"),
                "human_key_share": h.get("human_key_share"), "human_agreement": h.get("human_agreement", ""),
@@ -697,7 +718,7 @@ def main(args):
                "human_T": h.get("human_T"), "human_R": h.get("human_R"), "human_R_n": h.get("human_R_n"),
                "human_R_x": h.get("human_R_x"), "human_J": h.get("human_J"), "題目": _wordplay(iid),
                "源頭": sources.get(iid, ""), "源頭大類": source_groups.get(iid, ""),
-               "次要機制": "、".join(mech.get(iid, {}).get("次要", []))}
+               "次要機制": "、".join(sec_of(iid))}
         for m in models:
             s = mstats.get((m, iid), {})
             row[f"{m}_acc_dk"] = s.get("acc_dk")
@@ -749,7 +770,7 @@ def main(args):
             continue
         h = hstats.get(iid, {})
         maj = h.get("human_majority", "")
-        r = {"model": m, "item_id": iid, "標籤": key.at[iid, "標籤"], "主要技巧": key.at[iid, "主要技巧"],
+        r = {"model": m, "item_id": iid, "標籤": key.at[iid, "標籤"], "主要技巧": prim_of(iid),
              "源頭": sources.get(iid, ""), "human_acc": h.get("human_acc"), "human_majority": maj}
         for c in ("dk", "forced"):
             r[f"acc_{c}"] = st.get(f"acc_{c}")
@@ -790,9 +811,9 @@ def main(args):
     if mech:
         # 機制（主要＋次要）：一題可以屬於多個機制，所以各組的題目會重疊；只能描述，不能相加
         def labels(iid):
-            prim = str(key.at[iid, "主要技巧"]).strip()
+            prim = prim_of(iid)
             out = set(prim.split("／")) if prim == "語用／典故" else {prim}
-            out |= set(mech[iid]["次要"])
+            out |= set(sec_of(iid))
             return sorted(x for x in out if x)
         ex = per_item.assign(機制=per_item["item_id"].map(lambda i: labels(i) if i in mech else [])).explode("機制").fillna({"機制": ""})
         group_table("機制", ex).to_csv(os.path.join(args.out, "by_model_mechanism.csv"), index=False, encoding="utf-8-sig")
