@@ -667,6 +667,7 @@ def main(args):
                                           "文化知識依賴": r.get("文化知識依賴", "").strip(),
                                           "r2_main": r.get("標註者2_主要技巧", "").strip(),
                                           "r2_sec": split(r.get("標註者2_次要機制", "")),
+                                          "r2_main_raw": r.get("標註者2_主要技巧_原始", "").strip(),
                                           "r2_trans": r.get("標註者2_形式透明度", "").strip(),
                                           "r2_cult": r.get("標註者2_文化知識依賴", "").strip()}
 
@@ -800,6 +801,18 @@ def main(args):
         if rated:
             agree = mechanism_agreement({i: (str(key.at[i, "主要技巧"]).strip(), v["次要"]) for i, v in rated.items() if i in key.index},
                                         {i: (v["r2_main"], v["r2_sec"]) for i, v in rated.items() if i in key.index})
+            # 機制集合（主要＋次要）的平均 Jaccard：不受「哪個當主要」的先後判斷影響
+            def full(prim, sec):
+                out = set(prim.split("／")) if prim == "語用／典故" else ({prim} if prim else set())
+                return out | set(sec)
+            jac = []
+            for i, v in rated.items():
+                if i not in key.index:
+                    continue
+                f1 = full(str(key.at[i, "主要技巧"]).strip(), v["次要"])
+                f2 = full(v.get("r2_main_raw") or v["r2_main"], v["r2_sec"])
+                jac.append(len(f1 & f2) / len(f1 | f2) if (f1 | f2) else 1.0)
+            agree["機制集合（主要＋次要）_平均Jaccard"] = sum(jac) / len(jac) if jac else float("nan")
         for fld, r2k, ordinal in (("形式透明度", "r2_trans", ["低", "中", "高"]), ("文化知識依賴", "r2_cult", None)):
             pairs = [(v[fld], v[r2k]) for v in mech.values() if v.get(fld) and v.get(r2k)]
             if pairs:
