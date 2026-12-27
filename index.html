@@ -367,7 +367,7 @@ function showIntro() {
     app.appendChild(el('p', { text: '接下來會出現一些網路上的說法。請依照第一直覺，選出你對它的熟悉程度。點選後會自動跳到下一題。' }));
   } else {
     app.appendChild(el('p', { text: '接下來會出現一些網路上的說法。每題請先選你對它的熟悉程度，再回答下面的問題。' }));
-    app.appendChild(el('p', { text: '不確定的話請選「不知道」，不用硬猜；查資料或問別人會讓結果失準，請直接依你自己的理解作答。' }));
+    app.appendChild(el('p', { text: '查資料或問別人會讓結果失準，請直接依你自己的理解作答。' }));
   }
   app.appendChild(el('p', { class: 'muted', text: '共 ' + S.items.length + ' 題，題目順序每個人都不一樣。' }));
   app.appendChild(el('button', { class: 'primary', text: '開始作答', onclick: function () { S.idx = 0; showItem(); } }));
